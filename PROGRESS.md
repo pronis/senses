@@ -1,3 +1,4 @@
 # Progress
 
 - 2026-09-03 senses | Spec 2 ingest door: :18702, EXTERNAL taint, durable queue | done | POST /v1/senses/event behind the shared local token (401 before the body is read), taint stamped as a constant so no adapter can ask for a weaker one, and a SQLite queue with lease/ack at-least-once drain and 60 s dedup on (source, kind, sha256(payload)); 31 tests green, stdlib only. | 1a2cd9e
+- 2026-09-03 senses | ActivityWatch adapter: poll afk/window buckets, degrade never fabricate | done | adapters/activitywatch.py polls AW's REST buckets (afkstatus, currentwindow), forwards each new event through the door; a connection failure pushes one edge-triggered `degraded` event instead of guessing the gap (house rule + PRD R12); tests run an in-process fake AW server plus the real ingest door, stdlib only. | 08be00e
