@@ -2,14 +2,23 @@
 name = "hai-senses"
 version = "0.1.0"
 description = "HAI OS senses ingest: the tainted-at-the-door push endpoint on :18702 and its durable queue"
-requires-python = ">=3.11"
+# Upper bound comes from OpenJarvis (the `bridge` extra), which caps at <3.14.
+requires-python = ">=3.11,<3.14"
 dependencies = []
 
 [project.optional-dependencies]
+# The door and the adapters are stdlib-only; only the channel bridge needs the engine.
+bridge = [
+    "openjarvis",
+]
 dev = [
     "pytest>=8",
     "ruff>=0.6",
 ]
+
+[tool.uv.sources]
+# The EvolveJarvis worktree, checked out beside this repo (hai-os RULES.md).
+openjarvis = { path = "../.wt/evolve" }
 
 [project.scripts]
 hai-senses = "hai_senses.__main__:main"

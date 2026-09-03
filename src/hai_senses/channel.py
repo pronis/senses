@@ -1,0 +1,206 @@
+"""The `senses` channel: the C1 queue drained onto the OpenJarvis bus.
+
+Registered in upstream's ``ChannelRegistry`` from here, so the engine gains a
+sense channel with zero edits to its tree — E15 imports this module by name
+from ``[plugins] modules`` and the decorator below does the rest.
+
+Every event leaves the queue with the taint the door stamped on it (Spec 2
+rule 1) in ``metadata["taint"]``. ``trust`` is left unresolved: ``sender`` on a
+sense event is EXTERNAL content, so this bridge never turns it into a tier.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import time
+from typing import Any
+
+from openjarvis.channels._stubs import (
+    BaseChannel,
+    ChannelHandler,
+    ChannelMessage,
+    ChannelStatus,
+)
+from openjarvis.core.events import EventType
+from openjarvis.core.registry import ChannelRegistry
+
+from hai_senses.config import DEFAULT_QUEUE
+from hai_senses.queue import QueuedEvent, SenseQueue
+from hai_senses.triage import SenseEventType, TriageTable
+
+CHANNEL_ID = "senses"
+DEFAULT_DRAIN_LIMIT = 32
+DEFAULT_POLL_S = 1.0
+
+log = logging.getLogger("hai_senses.channel")
+
+
+@ChannelRegistry.register(CHANNEL_ID)
+class SensesChannel(BaseChannel):
+    """Read-only channel: the local senses queue, delivered at-least-once.
+
+    Parameters
+    ----------
+    bus:
+        The event bus to publish on. Anything with ``publish(event_type, data)``
+        works, so tests drive a fake.
+    queue_path:
+        The C1 SQLite queue. Defaults to the door's.
+    """
+
+    channel_id = CHANNEL_ID
+
+    def __init__(
+        self,
+        *,
+        bus: Any | None = None,
+        queue: SenseQueue | None = None,
+        queue_path: str = DEFAULT_QUEUE,
+    ) -> None:
+        self._bus = bus
+        self._queue = queue
+        self._queue_path = queue_path
+        self._owns_queue = queue is None
+        self._handlers: list[ChannelHandler] = []
+        self._status = ChannelStatus.DISCONNECTED
+
+    # -- connection lifecycle -------------------------------------------------
+
+    def connect(self) -> None:
+        if self._queue is None:
+            self._queue = SenseQueue(self._queue_path)
+        self._status = ChannelStatus.CONNECTED
+
+    def disconnect(self) -> None:
+        if self._queue is not None and self._owns_queue:
+            self._queue.close()
+            self._queue = None
+        self._status = ChannelStatus.DISCONNECTED
+
+    def status(self) -> ChannelStatus:
+        return self._status
+
+    def list_channels(self) -> list[str]:
+        return [CHANNEL_ID]
+
+    def on_message(self, handler: ChannelHandler) -> None:
+        self._handlers.append(handler)
+
+    def send(
+        self,
+        channel: str,
+        content: str,
+        *,
+        conversation_id: str = "",
+        metadata: dict[str, Any] | None = None,
+    ) -> bool:
+        """Senses only ever report. Nothing is sent back down them."""
+        log.warning("send() on the senses channel is not a route out; dropping")
+        return False
+
+    # -- the drain ------------------------------------------------------------
+
+    def drain(self, limit: int = DEFAULT_DRAIN_LIMIT) -> list[ChannelMessage]:
+        """Lease a batch, deliver it, ack it. Returns what was delivered.
+
+        A message is acked only after every handler and the bus have seen it,
+        so a crash mid-batch replays rather than loses (queue at-least-once).
+        """
+        if self._queue is None:
+            raise RuntimeError("connect() the senses channel before draining it")
+        delivered: list[ChannelMessage] = []
+        acked: list[int] = []
+        for queued in self._queue.lease(limit=limit):
+            message = to_message(queued)
+            self._deliver(message)
+            delivered.append(message)
+            acked.append(queued.id)
+        self._queue.ack(acked)
+        return delivered
+
+    def drain_forever(self, poll_s: float = DEFAULT_POLL_S) -> None:
+        while True:
+            if not self.drain():
+                time.sleep(poll_s)
+
+    def _deliver(self, message: ChannelMessage) -> None:
+        for handler in self._handlers:
+            try:
+                handler(message)
+            except Exception:  # noqa: BLE001 -- one bad handler must not stall the queue
+                log.exception("senses handler error")
+        if self._bus is not None:
+            self._bus.publish(EventType.CHANNEL_MESSAGE_RECEIVED, message_event(message))
+
+
+def to_message(queued: QueuedEvent) -> ChannelMessage:
+    """A queued sense event as a channel message, taint carried in metadata."""
+    event = queued.event
+    return ChannelMessage(
+        channel=CHANNEL_ID,
+        sender=event.sender or event.source,
+        content=json.dumps(event.payload, sort_keys=True, default=str),
+        message_id=str(queued.id),
+        conversation_id=f"{event.source}/{event.kind}",
+        metadata={
+            "taint": event.taint,
+            "source": event.source,
+            "kind": event.kind,
+            "urgency": event.urgency,
+            "received_at": queued.received_at,
+        },
+    )
+
+
+def message_event(message: ChannelMessage) -> dict[str, Any]:
+    return {
+        "channel": message.channel,
+        "sender": message.sender,
+        "content": message.content,
+        "message_id": message.message_id,
+        "conversation_id": message.conversation_id,
+        "metadata": dict(message.metadata),
+    }
+
+
+def attach_triage(bus: Any, table: TriageTable | None = None) -> Any:
+    """Subscribe the triage scorer to the bus; returns the subscriber callback.
+
+    It reads only senses traffic, and answers every event with one
+    ``SENSE_TRIAGE_DECIDED`` carrying the band, the score and the sentence.
+    """
+    table = TriageTable() if table is None else table
+
+    def on_message(event: Any) -> None:
+        data = event.data
+        if data.get("channel") != CHANNEL_ID:
+            return
+        metadata = data.get("metadata") or {}
+        decision = table.decide(
+            source=str(metadata.get("source", "")),
+            kind=str(metadata.get("kind", "")),
+            score=float(metadata.get("urgency", 0.0)),
+        )
+        bus.publish(
+            SenseEventType.SENSE_TRIAGE_DECIDED,
+            {
+                "channel": CHANNEL_ID,
+                "message_id": data.get("message_id", ""),
+                "source": metadata.get("source", ""),
+                "kind": metadata.get("kind", ""),
+                # Carried, never re-derived: a triage decision about EXTERNAL
+                # content is itself about EXTERNAL content.
+                "taint": metadata.get("taint", ""),
+                "action": decision.action,
+                "score": decision.score,
+                "threshold": decision.threshold,
+                "reason": decision.reason,
+            },
+        )
+
+    bus.subscribe(EventType.CHANNEL_MESSAGE_RECEIVED, on_message)
+    return on_message
+
+
+__all__ = ["CHANNEL_ID", "SensesChannel", "attach_triage", "message_event", "to_message"]

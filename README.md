@@ -53,3 +53,53 @@ AW pushes one `degraded` event (edge-triggered, not once per poll) instead
 of guessing the gap, and resumes normal polling the moment AW answers again.
 Run it with `python -m adapters.activitywatch` (reads the same
 `HAI_TOKEN_FILE` / `HAI_SENSES_HOST` / `HAI_SENSES_PORT` as the door).
+
+`adapters/watchdog.py` polls file mtimes under configurable roots
+(`HAI_WATCHDOG_PATHS`, `:`-separated; default the vault, `~/Downloads` and
+`~/Documents/GitHub`) and reports a create/modify/delete only once the change
+has held unchanged across two consecutive polls, so a file mid-write never
+emits more than one event. The payload is the path and its mtime, never the
+contents. Run it with `python -m adapters.watchdog`.
+
+## The channel bridge and triage (`bridge` extra)
+
+`hai_senses.channel` registers a `senses` channel in OpenJarvis's
+`ChannelRegistry` from this side — the engine gains it with no edit to its own
+tree. Point the engine at it:
+
+```toml
+[plugins]
+modules = ["hai_senses.plugin"]
+```
+
+`SensesChannel.drain()` leases a batch off the C1 queue, delivers each event to
+the channel handlers and publishes it on the event bus as
+`CHANNEL_MESSAGE_RECEIVED`, then acks — so a crash mid-batch replays instead of
+losing. The taint the door stamped rides in `metadata["taint"]`; `trust` stays
+empty, because `sender` on a sense event is EXTERNAL content and never a tier.
+The channel is read-only: `send()` refuses.
+
+`attach_triage(bus)` subscribes the score table (PRD R9) to that bus and answers
+every senses event with one `sense_triage_decided` event carrying the band, the
+score, the threshold it met and a one-sentence machine-written reason:
+
+```
+dbus-notify/notification scored 0.05, under the 0.35 acknowledge threshold for
+dbus-notify, so it is dropped.
+```
+
+| band | score | |
+|---|---|---|
+| `drop` | 0.10 | below the acknowledge bar |
+| `acknowledge` | 0.35 | recorded, no action |
+| `react` | 0.65 | acted on |
+| `escalate` | 0.90 | surfaced to the owner |
+
+Per-source overrides sit on top (`TriageTable.per_source`): ambient telemetry —
+`activitywatch`, `watchdog` — needs a higher bar to act on and gets an
+`escalate` threshold above 1.0, which no score can reach, so a sense cannot
+escalate itself by claiming `urgency: 1.0`.
+
+The bridge needs the engine, so it lives behind the `bridge` extra pointing at
+the EvolveJarvis worktree beside this repo (`../.wt/evolve`); the door and the
+adapters stay stdlib-only.

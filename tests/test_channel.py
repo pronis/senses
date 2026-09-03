@@ -1,0 +1,199 @@
+"""The `senses` channel: registration, the drain, taint carried, triage on the bus."""
+
+import json
+
+import pytest
+from conftest import event_body
+
+from hai_senses.channel import CHANNEL_ID, SensesChannel, attach_triage
+from hai_senses.event import SenseEvent
+from hai_senses.triage import ACKNOWLEDGE, DROP, ESCALATE, REACT, SenseEventType, TriageTable
+
+
+class FakeEvent:
+    def __init__(self, event_type, data):
+        self.event_type = event_type
+        self.data = data
+
+
+class FakeBus:
+    """Stands in for openjarvis' EventBus: same publish/subscribe surface."""
+
+    def __init__(self):
+        self.published: list[FakeEvent] = []
+        self._subscribers: dict[object, list] = {}
+
+    def subscribe(self, event_type, callback):
+        self._subscribers.setdefault(event_type, []).append(callback)
+
+    def publish(self, event_type, data=None):
+        event = FakeEvent(event_type, data or {})
+        self.published.append(event)
+        for callback in list(self._subscribers.get(event_type, [])):
+            callback(event)
+        return event
+
+    def of(self, event_type):
+        return [e.data for e in self.published if e.event_type is event_type]
+
+
+@pytest.fixture
+def bus():
+    return FakeBus()
+
+
+@pytest.fixture
+def channel(bus, queue):
+    ch = SensesChannel(bus=bus, queue=queue)
+    ch.connect()
+    yield ch
+    ch.disconnect()
+
+
+def push(queue, **over):
+    return queue.append(SenseEvent.parse(event_body(**over)))[0]
+
+
+def received(bus):
+    from openjarvis.core.events import EventType
+
+    return bus.of(EventType.CHANNEL_MESSAGE_RECEIVED)
+
+
+def decisions(bus):
+    return bus.of(SenseEventType.SENSE_TRIAGE_DECIDED)
+
+
+# -- registration ------------------------------------------------------------
+
+
+def test_importing_the_plugin_module_registers_the_channel_upstream():
+    from openjarvis.core.registry import ChannelRegistry
+    from openjarvis.system.plugins import load_plugins
+
+    assert load_plugins(["hai_senses.plugin"]) == []
+    assert ChannelRegistry.contains(CHANNEL_ID)
+    assert ChannelRegistry.get(CHANNEL_ID) is SensesChannel
+
+
+def test_the_registry_can_build_the_channel_by_key(queue_path):
+    from openjarvis.core.registry import ChannelRegistry
+
+    built = ChannelRegistry.create(CHANNEL_ID, queue_path=str(queue_path))
+    assert isinstance(built, SensesChannel)
+
+
+# -- the drain ---------------------------------------------------------------
+
+
+def test_the_drain_puts_every_queued_event_on_the_bus(channel, queue, bus):
+    push(queue)
+    push(queue, source="activitywatch", kind="afk", payload={"status": "afk"}, urgency=0.2)
+    assert len(channel.drain()) == 2
+    assert [d["conversation_id"] for d in received(bus)] == [
+        "dbus-notify/notification",
+        "activitywatch/afk",
+    ]
+
+
+def test_the_drain_carries_the_taint_the_door_stamped(channel, queue, bus):
+    push(queue)
+    channel.drain()
+    assert received(bus)[0]["metadata"]["taint"] == "EXTERNAL"
+
+
+def test_the_payload_rides_as_content_and_the_sense_shape_as_metadata(channel, queue, bus):
+    push(queue)
+    channel.drain()
+    data = received(bus)[0]
+    assert json.loads(data["content"]) == {"app": "Signal", "body": "hi"}
+    assert data["metadata"]["source"] == "dbus-notify"
+    assert data["metadata"]["kind"] == "notification"
+    assert data["metadata"]["urgency"] == 0.4
+
+
+def test_a_drained_event_is_acked_and_not_delivered_twice(channel, queue, bus):
+    push(queue)
+    channel.drain()
+    assert channel.drain() == []
+    assert queue.pending() == 0
+
+
+def test_handlers_registered_on_the_channel_see_the_message(channel, queue):
+    seen = []
+    channel.on_message(seen.append)
+    push(queue)
+    channel.drain()
+    assert [m.channel for m in seen] == [CHANNEL_ID]
+
+
+def test_a_broken_handler_does_not_stall_the_queue(channel, queue, bus):
+    def explode(_message):
+        raise RuntimeError("handler is broken")
+
+    channel.on_message(explode)
+    push(queue)
+    channel.drain()
+    assert len(received(bus)) == 1
+    assert queue.pending() == 0
+
+
+def test_sender_is_never_promoted_to_a_trust_tier(channel, queue):
+    push(queue, sender="owner")
+    assert channel.drain()[0].trust == ""
+
+
+def test_the_channel_is_read_only(channel):
+    assert channel.send(CHANNEL_ID, "hello") is False
+
+
+def test_draining_before_connect_is_an_error(queue_path):
+    with pytest.raises(RuntimeError):
+        SensesChannel(queue_path=str(queue_path)).drain()
+
+
+# -- triage on the bus -------------------------------------------------------
+
+
+def test_the_subscriber_answers_every_sense_event_with_one_decision(channel, queue, bus):
+    attach_triage(bus)
+    push(queue, urgency=0.4)
+    push(queue, source="watchdog", kind="modified", payload={"path": "/tmp/x"}, urgency=0.95)
+    channel.drain()
+    assert [d["action"] for d in decisions(bus)] == [ACKNOWLEDGE, REACT]
+
+
+def test_a_decision_carries_the_taint_of_what_it_judged(channel, queue, bus):
+    attach_triage(bus)
+    push(queue, urgency=0.95)
+    channel.drain()
+    assert decisions(bus)[0]["taint"] == "EXTERNAL"
+    assert decisions(bus)[0]["action"] == ESCALATE
+
+
+def test_a_decision_carries_one_machine_written_sentence(channel, queue, bus):
+    attach_triage(bus)
+    push(queue, urgency=0.05)
+    channel.drain()
+    decision = decisions(bus)[0]
+    assert decision["action"] == DROP
+    assert decision["reason"] == (
+        "dbus-notify/notification scored 0.05, under the 0.35 acknowledge threshold for "
+        "dbus-notify, so it is dropped."
+    )
+
+
+def test_a_custom_table_changes_the_decisions(channel, queue, bus):
+    table = TriageTable(thresholds={DROP: 0.0, ACKNOWLEDGE: 0.9, REACT: 0.95, ESCALATE: 0.99})
+    attach_triage(bus, table)
+    push(queue, urgency=0.4)
+    channel.drain()
+    assert decisions(bus)[0]["action"] == DROP
+
+
+def test_triage_ignores_traffic_from_other_channels(bus):
+    from openjarvis.core.events import EventType
+
+    attach_triage(bus)
+    bus.publish(EventType.CHANNEL_MESSAGE_RECEIVED, {"channel": "slack", "metadata": {}})
+    assert decisions(bus) == []
