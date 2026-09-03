@@ -6,6 +6,10 @@ set -eu
 unset DISPLAY WAYLAND_DISPLAY
 cd "$(dirname "$0")"
 UV="$HOME/.local/bin/uv"
+# ~/.cache/uv is outside a task sandbox's write allowlist, so uv sync fails for
+# any task running this gate itself; $TMPDIR is writable there and empty here.
+: "${UV_CACHE_DIR:=${TMPDIR:-$HOME/.cache}/uv}"
+export UV_CACHE_DIR
 if [ ! -f pyproject.toml ]; then
   echo "OK: no pyproject.toml yet — nothing to gate"; exit 0
 fi
