@@ -122,6 +122,59 @@ read-only monitor, never the notification server itself — and forwards each
 toast to the door with an urgency lifted from the notification's own
 `urgency` hint (0/1/2 → 0.2/0.5/1.0). Run with `uv run python adapters/dbus_notify.py`.
 
+## The real Matrix channel (`matrix/`)
+
+`matrix.channel.MatrixNioChannel` registers a `matrix-nio` channel in
+OpenJarvis's `ChannelRegistry` from this side, the same zero-upstream-edit
+pattern C5 (`hai_senses.channel.SensesChannel`) uses for `senses`:
+
+```toml
+[plugins]
+modules = ["hai_senses.plugin", "matrix.plugin"]
+```
+
+It registers under `matrix-nio`, not `matrix` — upstream's own `channels`
+package already auto-imports a send-only `matrix` stub (httpx, no sync loop,
+no inbound messages) the moment anything imports `openjarvis.channels`, and
+`ChannelRegistry.register` raises on a duplicate key. A distinct id is how
+this coexists with that stub instead of breaking the import for every
+channel.
+
+Unlike `senses`, this channel is a real two-way client: `connect()` logs in
+with `restore_login` (no password flow — pairing a login is the owner's step,
+see `docs/compose.yaml`) and runs `AsyncClient.sync_forever()` on its own
+thread and event loop. Every inbound `m.room.message` is delivered to
+registered handlers and published as `CHANNEL_MESSAGE_RECEIVED`, stamped
+`taint: EXTERNAL` unconditionally — a Matrix event is external content by
+the same house rule the senses door applies (Spec 2 rule 1). The sender's
+Matrix user id is resolved to a trust tier through upstream's own
+`[channel.identity]` map (`openjarvis.security.trust`), never a second copy
+of that logic here; passing no `config` leaves every sender unresolved,
+same as upstream does with the feature off.
+
+`send()` is the engine's `channel_send` sink
+(`openjarvis.security.taint.EXTERNAL_SINKS`): EXTERNAL content driving it
+needs an approval on top of the usual checks, but that enforcement lives at
+the tool-dispatch layer (E1) and is out of scope here — this method does the
+`room_send` unconditionally once it is actually reached, same as upstream's
+`matrix` stub.
+
+| env | | |
+|---|---|---|
+| `MATRIX_HOMESERVER` | full URL, e.g. `https://hai.example.org` | required |
+| `MATRIX_USER_ID` | `@hai-senses:hai.example.org` | required |
+| `MATRIX_ACCESS_TOKEN` | the bot account's own token | required |
+| `MATRIX_DEVICE_ID` | default `hai-senses-matrix` | |
+
+Needs the engine (`ChannelRegistry`, `security.trust`), so it lives behind
+the `matrix` extra along with `matrix-nio`. Tests
+(`tests/test_matrix_channel.py`) drive a real `nio.AsyncClient` against
+`aioresponses`-mocked HTTP — no real homeserver, no real credentials.
+`docs/compose.yaml` is the reference stack this channel talks to: a Tuwunel
+homeserver plus mautrix-whatsapp/mautrix-signal bridges, every credential a
+placeholder — generating each bridge's registration and pairing a real login
+are the owner's step, not something a task should script.
+
 ## Background slot gates (`adapters/dream_gate.*`)
 
 Two cheap, independent checks a scheduler runs before paying for a dream-tick
