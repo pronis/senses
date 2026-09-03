@@ -110,3 +110,26 @@ most adapters stay stdlib-only — `dbus_notify` is the one exception, needing
 read-only monitor, never the notification server itself — and forwards each
 toast to the door with an urgency lifted from the notification's own
 `urgency` hint (0/1/2 → 0.2/0.5/1.0). Run with `uv run python adapters/dbus_notify.py`.
+
+## Background slot gates (`adapters/dream_gate.*`)
+
+Two cheap, independent checks a scheduler runs before paying for a dream-tick
+agent turn (Blueprint §Background: the AFK gate the field survey found
+nowhere, plus nanoclaw's zero-token change gate).
+
+`adapters/dream_gate.sh` costs a `stat()` and nothing else: it compares the
+senses queue db's mtime+size against a marker file from the last tick and
+answers `{"wakeAgent": false, ...}` the instant nothing has arrived since,
+before any network call is even considered. Run it first; only call the AFK
+check below once it answers `true`. Configurable via `HAI_SENSES_QUEUE` and
+`HAI_DREAM_GATE_MARKER` (defaults under `~/.local/state/hai-senses/`).
+
+`adapters/dream_gate.py`'s `away_for_at_least(aw_url, minutes)` answers
+whether the owner has been AFK long enough to run background work, off the
+same `afkstatus` bucket the ActivityWatch adapter polls. Same house rule as
+every sense (R12): it never guesses — AW unreachable, or no afk bucket yet,
+answers `None`, which a caller must treat as "do not run", never as "away".
+**The live AW check only works outside a sandboxed child**: a sandboxed test
+run gets its own network namespace and cannot reach `:5600` even when AW is
+healthy, so `tests/test_dream_gate.py` exercises it against a fake AW server
+instead — the real check against the live daemon has to run unsandboxed.
