@@ -101,5 +101,12 @@ Per-source overrides sit on top (`TriageTable.per_source`): ambient telemetry �
 escalate itself by claiming `urgency: 1.0`.
 
 The bridge needs the engine, so it lives behind the `bridge` extra pointing at
-the EvolveJarvis worktree beside this repo (`../.wt/evolve`); the door and the
-adapters stay stdlib-only.
+the EvolveJarvis worktree beside this repo (`../.wt/evolve`); the door and
+most adapters stay stdlib-only — `dbus_notify` is the one exception, needing
+`jeepney` for D-Bus.
+
+`adapters/dbus_notify.py` watches the session bus for
+`org.freedesktop.Notifications.Notify` calls via `BecomeMonitor` — a
+read-only monitor, never the notification server itself — and forwards each
+toast to the door with an urgency lifted from the notification's own
+`urgency` hint (0/1/2 → 0.2/0.5/1.0). Run with `uv run python adapters/dbus_notify.py`.
