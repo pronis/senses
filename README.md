@@ -42,3 +42,14 @@ queues nothing.
 | `HAI_SENSES_QUEUE` | `~/.local/state/hai-senses/queue.db` | the durable queue |
 
 Run it with `uv run hai-senses`; the gate is `./.conductor-check`.
+
+## Adapters (`adapters/`)
+
+`adapters/activitywatch.py` polls the local AW REST API (`:5600`) — the
+`afkstatus` bucket for AFK state changes, `currentwindow` for window
+activity — and pushes each new event through the door as `source:
+"activitywatch"`. It never estimates or fabricates: a poll that can't reach
+AW pushes one `degraded` event (edge-triggered, not once per poll) instead
+of guessing the gap, and resumes normal polling the moment AW answers again.
+Run it with `python -m adapters.activitywatch` (reads the same
+`HAI_TOKEN_FILE` / `HAI_SENSES_HOST` / `HAI_SENSES_PORT` as the door).
