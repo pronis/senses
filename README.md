@@ -135,6 +135,39 @@ before any network call is even considered. Run it first; only call the AFK
 check below once it answers `true`. Configurable via `HAI_SENSES_QUEUE` and
 `HAI_DREAM_GATE_MARKER` (defaults under `~/.local/state/hai-senses/`).
 
+## Runtime-context contract (`hai_senses.context_files`)
+
+Alongside the queue, C2/C3/C4 each maintain a small current-state file under
+one directory (`~/.local/state/hai-senses/context/`, `HAI_CONTEXT_DIR`), so
+R4's dispatch briefing reads one ordered set of files instead of querying
+every sense:
+
+| file | written by | budget |
+|---|---|---|
+| `active_window.json` | activitywatch (currentwindow bucket) | 60 tokens |
+| `activity.json` | activitywatch (afkstatus bucket) | 40 tokens |
+| `system.json` | dbus-notify (latest desktop notification) | 120 tokens |
+| `workspace.json` | watchdog (recent settled file changes) | 200 tokens |
+| `network.json` | activitywatch (is AW itself reachable) | 40 tokens |
+
+`context_files.write_state(name, state)` overwrites the file atomically and
+stamps `written_at`; a payload over its token budget (~4 bytes/token) is
+replaced with a `{"truncated": true}` marker rather than written oversized or
+half-written. Adapters call `write_state_safe`, which logs and swallows an
+OSError instead of letting a stale or unwritable context directory break the
+sense's real job of forwarding the event to the ingest door.
+
+`context_files.read_context()` is the reader R4 calls: it returns every file
+present, in `READ_PRIORITY` order (`active_window`, `activity`, `system`,
+`workspace`, `network` — what the owner is doing right now outranks
+background telemetry) and silently skips a file no adapter has written yet,
+same house rule as the senses themselves: absence is never fabricated as
+empty.
+
+The accessibility tree (AT-SPI) is the documented future source for window
+*content* — nothing in this repo builds it, so `active_window.json` stays
+title-only until it lands.
+
 `adapters/dream_gate.py`'s `away_for_at_least(aw_url, minutes)` answers
 whether the owner has been AFK long enough to run background work, off the
 same `afkstatus` bucket the ActivityWatch adapter polls. Same house rule as
