@@ -197,3 +197,34 @@ def test_triage_ignores_traffic_from_other_channels(bus):
     attach_triage(bus)
     bus.publish(EventType.CHANNEL_MESSAGE_RECEIVED, {"channel": "slack", "metadata": {}})
     assert decisions(bus) == []
+
+
+# -- the change gate, in front of triage --------------------------------------
+
+
+def test_the_change_gate_suppresses_a_repeated_no_change_reading(channel, queue, bus):
+    attach_triage(bus)
+    for t in range(3):
+        push(
+            queue,
+            source="activitywatch",
+            kind="afk",
+            payload={"status": "afk", "timestamp": str(t)},
+            urgency=0.2,
+        )
+        channel.drain()
+    assert len(decisions(bus)) == 1
+
+
+def test_a_rate_spike_reaches_triage_carrying_a_spike_marker(channel, queue, bus):
+    from hai_senses.change_gate import ChangeGate, SourcePolicy
+
+    gate = ChangeGate(
+        policies={"dbus-notify": SourcePolicy(spike_threshold=2, spike_window_s=60.0)}
+    )
+    attach_triage(bus, gate=gate)
+    push(queue, payload={"body": "one"})
+    channel.drain()
+    push(queue, payload={"body": "two"})
+    channel.drain()
+    assert [d["spike"] for d in decisions(bus)] == [False, True]

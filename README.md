@@ -100,6 +100,17 @@ Per-source overrides sit on top (`TriageTable.per_source`): ambient telemetry �
 `escalate` threshold above 1.0, which no score can reach, so a sense cannot
 escalate itself by claiming `urgency: 1.0`.
 
+`attach_triage` sits a `ChangeGate` (`hai_senses.change_gate`) in front of the
+score table — nanoclaw's zero-token principle applied to the live stream: a
+no-change tick from a source with a configured `SourcePolicy` (payload fields
+to ignore, an interval to dedup across — longer than the queue's own 60s
+window — a rate window and threshold) is answered in plain code and never
+reaches `table.decide`, so nothing downstream of triage wakes for it. A rate
+spike is never suppressed; it still reaches triage, carrying `spike: true` on
+the decision instead. A source with no policy configured is never throttled —
+only `activitywatch` and `watchdog` get one by default, same sources the
+triage table already treats as ambient.
+
 The bridge needs the engine, so it lives behind the `bridge` extra pointing at
 the EvolveJarvis worktree beside this repo (`../.wt/evolve`); the door and
 most adapters stay stdlib-only — `dbus_notify` is the one exception, needing

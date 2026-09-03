@@ -25,6 +25,7 @@ from openjarvis.channels._stubs import (
 from openjarvis.core.events import EventType
 from openjarvis.core.registry import ChannelRegistry
 
+from hai_senses.change_gate import ChangeGate
 from hai_senses.config import DEFAULT_QUEUE
 from hai_senses.queue import QueuedEvent, SenseQueue
 from hai_senses.triage import SenseEventType, TriageTable
@@ -164,22 +165,37 @@ def message_event(message: ChannelMessage) -> dict[str, Any]:
     }
 
 
-def attach_triage(bus: Any, table: TriageTable | None = None) -> Any:
+def attach_triage(
+    bus: Any, table: TriageTable | None = None, gate: ChangeGate | None = None
+) -> Any:
     """Subscribe the triage scorer to the bus; returns the subscriber callback.
 
     It reads only senses traffic, and answers every event with one
     ``SENSE_TRIAGE_DECIDED`` carrying the band, the score and the sentence.
+
+    A ``ChangeGate`` sits in front of the score table: a no-change tick from
+    a source with a configured policy is answered in plain code and never
+    reaches ``table.decide`` at all, so nothing downstream of triage wakes
+    for it. A rate spike is never suppressed by the gate — it still reaches
+    triage, carrying ``spike: true`` instead.
     """
     table = TriageTable() if table is None else table
+    gate = ChangeGate() if gate is None else gate
 
     def on_message(event: Any) -> None:
         data = event.data
         if data.get("channel") != CHANNEL_ID:
             return
         metadata = data.get("metadata") or {}
+        source = str(metadata.get("source", ""))
+        kind = str(metadata.get("kind", ""))
+        gated = gate.evaluate(source, kind, _content_payload(data))
+        if not gated.forward:
+            log.debug("change gate suppressed %s/%s: %s", source, kind, gated.reason)
+            return
         decision = table.decide(
-            source=str(metadata.get("source", "")),
-            kind=str(metadata.get("kind", "")),
+            source=source,
+            kind=kind,
             score=float(metadata.get("urgency", 0.0)),
         )
         bus.publish(
@@ -196,11 +212,20 @@ def attach_triage(bus: Any, table: TriageTable | None = None) -> Any:
                 "score": decision.score,
                 "threshold": decision.threshold,
                 "reason": decision.reason,
+                "spike": gated.spike,
             },
         )
 
     bus.subscribe(EventType.CHANNEL_MESSAGE_RECEIVED, on_message)
     return on_message
+
+
+def _content_payload(data: dict[str, Any]) -> dict[str, Any]:
+    try:
+        parsed = json.loads(data.get("content") or "{}")
+    except json.JSONDecodeError:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
 
 
 __all__ = ["CHANNEL_ID", "SensesChannel", "attach_triage", "message_event", "to_message"]
