@@ -22,7 +22,13 @@ set +e
 "$UV" run --no-sync pytest -q -p no:cacheprovider tests
 rc=$?
 set -e
-if [ "$rc" = 5 ]; then echo "OK: ruff; no tests collected yet"; exit 0; fi
+if [ "$rc" = 5 ]; then
+  if [ -d tests ]; then
+    echo "FAIL: pytest collected zero tests under tests/ — a broken import, a bad conftest.py, or a renamed/missing test_*.py is hiding the suite"
+    exit 1
+  fi
+  echo "OK: ruff; no tests/ directory yet"; exit 0
+fi
 [ "$rc" = 0 ] || exit "$rc"
 # A task's sandbox bind-mounts /dev/null over denied dotfiles, so `git status`
 # inside one reports untracked entries the runner never sees. Drop char devices,
