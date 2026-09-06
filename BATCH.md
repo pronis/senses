@@ -16,11 +16,11 @@
 | C8 | `1bf95fa` | Runtime-context contract — five budgeted current-state files under `HAI_CONTEXT_DIR`, `read_context()` in `READ_PRIORITY` order |
 | C9 | `b12cff3` | Real Matrix channel on matrix-nio — `restore_login` + `sync_forever`, `EXTERNAL` taint, upstream's `[channel.identity]` map, `channel_send` sink |
 
-Gate at the end of the batch: `OK: ruff pytest`, 133 passed / 1 skipped.
+Gate at the end of the batch: `OK: ruff pytest`, 136 passed / 1 skipped.
 
 Every task's own observable was re-run at this HEAD and holds:
-`test_ingest.py` 22, `test_queue.py` 9, `test_activitywatch.py` 9,
-`test_watchdog.py` 8, `test_dbus_notify.py` 7 + 1 skipped, `test_channel.py` 18,
+`test_ingest.py` 22, `test_queue.py` 9, `test_activitywatch.py` 11,
+`test_watchdog.py` 8, `test_dbus_notify.py` 8 + 1 skipped, `test_channel.py` 18,
 `test_triage.py` 15, `test_dream_gate.py` 6, `test_dream_gate_sh.py` 4,
 `test_change_gate.py` 9, `test_context_files.py` 8, `test_matrix_channel.py` 14.
 
