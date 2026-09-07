@@ -1,5 +1,7 @@
 """The durable queue: taint, at-least-once drain, dedup window, restart."""
 
+import threading
+
 from conftest import event_body
 
 from hai_senses.event import SenseEvent
@@ -93,3 +95,31 @@ def test_purge_keeps_the_dedup_window_intact(queue):
     _, deduped = queue.append(make(), now=1_030.0)
     assert deduped is True
     assert queue.purge_acked(now=1_200.0) == 1
+
+
+def test_concurrent_appends_from_many_threads_all_land(queue):
+    # Mirrors ThreadingHTTPServer: every POST calls queue.append on its own
+    # thread against the one shared connection (ingest.py do_POST).
+    n_threads = 8
+    results: list[int] = [-1] * n_threads
+    errors: list[BaseException] = []
+
+    def worker(i: int) -> None:
+        try:
+            event_id, deduped = queue.append(
+                make(kind=f"notification-{i}", payload={"app": "Signal", "body": str(i)})
+            )
+            assert deduped is False
+            results[i] = event_id
+        except BaseException as exc:  # noqa: BLE001 — capture to report from the main thread
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(n_threads)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert not errors, errors
+    assert all(r != -1 for r in results)
+    assert queue.pending() == n_threads
