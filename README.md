@@ -55,11 +55,12 @@ Run it with `python -m adapters.activitywatch` (reads the same
 `HAI_TOKEN_FILE` / `HAI_SENSES_HOST` / `HAI_SENSES_PORT` as the door).
 
 `adapters/watchdog.py` polls file mtimes under configurable roots
-(`HAI_WATCHDOG_PATHS`, `:`-separated; default the vault, `~/Downloads` and
-`~/Documents/GitHub`) and reports a create/modify/delete only once the change
-has held unchanged across two consecutive polls, so a file mid-write never
-emits more than one event. The payload is the path and its mtime, never the
-contents. Run it with `python -m adapters.watchdog`.
+(`HAI_WATCHDOG_PATHS`, `:`-separated; default the vault and `~/Downloads` —
+a tree under version control is git's job, not the sweep's) and reports a
+create/modify/delete only once the change has held unchanged across two
+consecutive polls, so a file mid-write never emits more than one event. The
+payload is the path and its mtime, never the contents. Run it with
+`python -m adapters.watchdog`.
 
 ## The channel bridge and triage (`bridge` extra)
 
