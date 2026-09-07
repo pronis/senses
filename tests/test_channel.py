@@ -128,14 +128,41 @@ def test_handlers_registered_on_the_channel_see_the_message(channel, queue):
 
 
 def test_a_broken_handler_does_not_stall_the_queue(channel, queue, bus):
+    """The loop moves on to the next event; it does not discard the failed one."""
+    seen = []
+
+    def flaky(message):
+        seen.append(message.metadata["kind"])
+        if message.metadata["kind"] == "notification":
+            raise RuntimeError("handler is broken")
+
+    channel.on_message(flaky)
+    push(queue)
+    push(queue, source="activitywatch", kind="afk", payload={"status": "afk"}, urgency=0.2)
+    channel.drain()
+    assert seen == ["notification", "afk"]
+    assert len(received(bus)) == 2
+    assert queue.pending() == 1  # the failing one stays; nothing was lost or skipped
+
+
+def test_a_permanently_broken_handler_is_dropped_after_three_attempts(channel, queue, caplog):
     def explode(_message):
         raise RuntimeError("handler is broken")
 
     channel.on_message(explode)
-    push(queue)
+    msg_id = push(queue)
+
     channel.drain()
-    assert len(received(bus)) == 1
+    assert queue.pending() == 1
+
+    channel.drain()
+    assert queue.pending() == 1
+
+    with caplog.at_level("ERROR", logger="hai_senses.channel"):
+        channel.drain()
+
     assert queue.pending() == 0
+    assert f"senses event {msg_id} dropped after 3 failed deliveries" in caplog.text
 
 
 def test_sender_is_never_promoted_to_a_trust_tier(channel, queue):
