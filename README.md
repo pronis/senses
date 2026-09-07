@@ -22,7 +22,9 @@ POST /v1/senses/event          X-HAI-Token: <shared local token>
 - The token is the one every sidecar shares, read from `~/.config/hai/token`
   (`HAI_TOKEN_FILE`), sent as `X-HAI-Token`, `X-API-Key` or a bearer. Without
   it every request is a `401` — `sender` sets the R5 trust tier, so an open
-  port would be an R5 bypass (Spec 2 rule 5).
+  port would be an R5 bypass (Spec 2 rule 5). Config load refuses a
+  non-loopback `HAI_SENSES_HOST` unless `HAI_SENSES_ALLOW_LAN=1` is also set.
+  It also refuses a token file readable by group or others — `chmod 600` it.
 - `taint` is stamped by the door, never read off the request: an adapter that
   sends `"taint": "TRUSTED"` still gets `EXTERNAL` (rule 1).
 - `GET /healthz` (same token) answers `{"ok": true, "pending": n}`.

@@ -141,14 +141,48 @@ def test_the_token_file_is_the_only_source_of_the_secret(tmp_path):
     with pytest.raises(ConfigError):
         read_token(path)
     path.write_text("  \n")
+    path.chmod(0o600)
     with pytest.raises(ConfigError):
         read_token(path)
     path.write_text(f"{TOKEN}\n")
     assert read_token(path) == TOKEN
 
 
+def test_a_group_or_other_readable_token_file_is_refused(tmp_path):
+    path = tmp_path / "token"
+    path.write_text(TOKEN)
+    path.chmod(0o644)
+    with pytest.raises(ConfigError):
+        read_token(path)
+    path.chmod(0o600)
+    assert read_token(path) == TOKEN
+
+
 def test_config_reads_port_18702_by_default(tmp_path):
     path = tmp_path / "token"
     path.write_text(TOKEN)
+    path.chmod(0o600)
     config = Config.from_env({"HAI_TOKEN_FILE": str(path)})
     assert (config.host, config.port, config.token) == ("127.0.0.1", 18702, TOKEN)
+
+
+def test_a_non_loopback_host_is_refused(tmp_path):
+    path = tmp_path / "token"
+    path.write_text(TOKEN)
+    path.chmod(0o600)
+    with pytest.raises(ConfigError):
+        Config.from_env({"HAI_TOKEN_FILE": str(path), "HAI_SENSES_HOST": "0.0.0.0"})
+
+
+def test_a_non_loopback_host_is_accepted_with_allow_lan(tmp_path):
+    path = tmp_path / "token"
+    path.write_text(TOKEN)
+    path.chmod(0o600)
+    config = Config.from_env(
+        {
+            "HAI_TOKEN_FILE": str(path),
+            "HAI_SENSES_HOST": "0.0.0.0",
+            "HAI_SENSES_ALLOW_LAN": "1",
+        }
+    )
+    assert config.host == "0.0.0.0"
