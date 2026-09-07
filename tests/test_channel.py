@@ -8,7 +8,21 @@ from conftest import event_body
 
 from hai_senses.channel import CHANNEL_ID, SensesChannel, attach_triage
 from hai_senses.event import SenseEvent
-from hai_senses.triage import ACKNOWLEDGE, DROP, ESCALATE, REACT, SenseEventType, TriageTable
+from hai_senses.triage import (
+    ACKNOWLEDGE,
+    DEFAULT_PER_SOURCE,
+    DEFAULT_THRESHOLDS,
+    DROP,
+    ESCALATE,
+    REACT,
+    SenseEventType,
+    TriageTable,
+)
+
+# Never spelled as a literal: the bands are config, and a test that hardcodes
+# one silently stops testing what the table says once the config moves.
+ACTED_ON = DEFAULT_THRESHOLDS[ESCALATE]
+WATCHDOG = DEFAULT_PER_SOURCE["watchdog"]
 
 
 class FakeEvent:
@@ -134,7 +148,7 @@ def test_a_drained_event_is_acked_and_not_delivered_twice(channel, queue, bus):
 def test_handlers_registered_on_the_channel_see_the_message(channel, queue):
     seen = []
     channel.on_message(seen.append)
-    push(queue)
+    push(queue, urgency=ACTED_ON)
     channel.drain()
     assert [m.channel for m in seen] == [CHANNEL_ID]
 
@@ -149,8 +163,8 @@ def test_a_broken_handler_does_not_stall_the_queue(channel, queue, bus):
             raise RuntimeError("handler is broken")
 
     channel.on_message(flaky)
-    push(queue)
-    push(queue, source="activitywatch", kind="afk", payload={"status": "afk"}, urgency=0.2)
+    push(queue, urgency=ACTED_ON)
+    push(queue, source="activitywatch", kind="afk", payload={"status": "afk"}, urgency=ACTED_ON)
     channel.drain()
     assert seen == ["notification", "afk"]
     assert len(received(bus)) == 2
@@ -162,7 +176,7 @@ def test_a_permanently_broken_handler_is_dropped_after_three_attempts(channel, q
         raise RuntimeError("handler is broken")
 
     channel.on_message(explode)
-    msg_id = push(queue)
+    msg_id = push(queue, urgency=ACTED_ON)
 
     channel.drain()
     assert queue.pending() == 1
@@ -240,8 +254,7 @@ def test_a_broken_drain_call_does_not_kill_the_loop(bus, queue_path, monkeypatch
 # -- triage on the bus -------------------------------------------------------
 
 
-def test_the_subscriber_answers_every_sense_event_with_one_decision(channel, queue, bus):
-    attach_triage(bus)
+def test_the_channel_answers_every_sense_event_with_one_decision(channel, queue, bus):
     push(queue, urgency=0.4)
     push(queue, source="watchdog", kind="modified", payload={"path": "/tmp/x"}, urgency=0.95)
     channel.drain()
@@ -249,7 +262,6 @@ def test_the_subscriber_answers_every_sense_event_with_one_decision(channel, que
 
 
 def test_a_decision_carries_the_taint_of_what_it_judged(channel, queue, bus):
-    attach_triage(bus)
     push(queue, urgency=0.95)
     channel.drain()
     assert decisions(bus)[0]["taint"] == "EXTERNAL"
@@ -257,7 +269,6 @@ def test_a_decision_carries_the_taint_of_what_it_judged(channel, queue, bus):
 
 
 def test_a_decision_carries_one_machine_written_sentence(channel, queue, bus):
-    attach_triage(bus)
     push(queue, urgency=0.05)
     channel.drain()
     decision = decisions(bus)[0]
@@ -268,9 +279,10 @@ def test_a_decision_carries_one_machine_written_sentence(channel, queue, bus):
     )
 
 
-def test_a_custom_table_changes_the_decisions(channel, queue, bus):
+def test_a_custom_table_changes_the_decisions(queue, bus):
     table = TriageTable(thresholds={DROP: 0.0, ACKNOWLEDGE: 0.9, REACT: 0.95, ESCALATE: 0.99})
-    attach_triage(bus, table)
+    channel = SensesChannel(bus=bus, queue=queue, table=table)
+    channel.connect(start_thread=False)
     push(queue, urgency=0.4)
     channel.drain()
     assert decisions(bus)[0]["action"] == DROP
@@ -288,7 +300,6 @@ def test_triage_ignores_traffic_from_other_channels(bus):
 
 
 def test_the_change_gate_suppresses_a_repeated_no_change_reading(channel, queue, bus):
-    attach_triage(bus)
     for t in range(3):
         push(
             queue,
@@ -301,15 +312,72 @@ def test_the_change_gate_suppresses_a_repeated_no_change_reading(channel, queue,
     assert len(decisions(bus)) == 1
 
 
-def test_a_rate_spike_reaches_triage_carrying_a_spike_marker(channel, queue, bus):
+def test_a_rate_spike_reaches_triage_carrying_a_spike_marker(queue, bus):
     from hai_senses.change_gate import ChangeGate, SourcePolicy
 
     gate = ChangeGate(
         policies={"dbus-notify": SourcePolicy(spike_threshold=2, spike_window_s=60.0)}
     )
-    attach_triage(bus, gate=gate)
+    channel = SensesChannel(bus=bus, queue=queue, gate=gate)
+    channel.connect(start_thread=False)
     push(queue, payload={"body": "one"})
     channel.drain()
     push(queue, payload={"body": "two"})
     channel.drain()
     assert [d["spike"] for d in decisions(bus)] == [False, True]
+
+
+# -- triage gates the handlers ------------------------------------------------
+
+
+def test_an_event_triage_drops_never_reaches_a_handler_and_is_still_acked(channel, queue, bus):
+    """The drain's own noise floor: ambient telemetry no one asked to act on."""
+    seen = []
+    channel.on_message(seen.append)
+    push(
+        queue,
+        source="watchdog",
+        kind="modified",
+        payload={"path": "/tmp/Licensing.md", "mtime": 1757000000},
+        urgency=WATCHDOG[ACKNOWLEDGE] / 2,
+    )
+    channel.drain()
+    assert decisions(bus)[0]["action"] == DROP
+    assert seen == []
+    assert queue.pending() == 0
+
+
+def test_an_event_that_reaches_the_react_band_hands_the_handler_a_sentence(channel, queue, bus):
+    seen = []
+    channel.on_message(seen.append)
+    push(
+        queue,
+        source="watchdog",
+        kind="modified",
+        payload={"path": "/tmp/Licensing.md", "mtime": 1757000000},
+        urgency=WATCHDOG[REACT],
+    )
+    channel.drain()
+    assert decisions(bus)[0]["action"] == REACT
+    assert len(seen) == 1
+    content = seen[0].content
+    assert content.startswith(decisions(bus)[0]["reason"])
+    assert "path: /tmp/Licensing.md" in content
+    assert "{" not in content  # never the raw JSON: it reaches the agent as a user turn
+    # The bus still carries what the cockpit reads.
+    assert json.loads(received(bus)[0]["content"]) == {
+        "path": "/tmp/Licensing.md",
+        "mtime": 1757000000,
+    }
+
+
+def test_a_handler_that_raises_on_a_reacted_event_leaves_the_dropped_ones_acked(channel, queue):
+    def explode(_message):
+        raise RuntimeError("handler is broken")
+
+    channel.on_message(explode)
+    watchdog = {"source": "watchdog", "kind": "modified"}
+    push(queue, payload={"path": "/tmp/a"}, urgency=WATCHDOG[ACKNOWLEDGE] / 2, **watchdog)
+    push(queue, payload={"path": "/tmp/b"}, urgency=WATCHDOG[REACT], **watchdog)
+    channel.drain()
+    assert queue.pending() == 1  # only the one the handler was woken for replays

@@ -75,19 +75,33 @@ modules = ["hai_senses.plugin"]
 
 `connect()` starts a daemon thread that drains the queue on its own, the way
 upstream expects a channel to behave once connected; `disconnect()` stops and
-joins it. `SensesChannel.drain()` leases a batch off the C1 queue, delivers each event to
-the channel handlers and publishes it on the event bus as
-`CHANNEL_MESSAGE_RECEIVED`, then acks only the ones whose handlers all
-succeeded — so a crash mid-batch, or a handler that raises, replays instead of
+joins it. `SensesChannel.drain()` leases a batch off the C1 queue, publishes
+each event on the event bus as `CHANNEL_MESSAGE_RECEIVED`, hands the channel
+handlers only what triage says to act on, then acks only the ones whose
+handlers all succeeded — so a crash mid-batch, or a handler that raises, replays instead of
 losing. A handler that raises on every attempt is not retried forever: after
 three failed deliveries the event is acked anyway and the drop is logged with
 its id. The taint the door stamped rides in `metadata["taint"]`; `trust` stays
 empty, because `sender` on a sense event is EXTERNAL content and never a tier.
 The channel is read-only: `send()` refuses.
 
-`attach_triage(bus)` subscribes the score table (PRD R9) to that bus and answers
-every senses event with one `sense_triage_decided` event carrying the band, the
-score, the threshold it met and a one-sentence machine-written reason:
+The channel scores before it delivers: `_deliver` runs the change gate and the
+triage table it owns (`table=` and `gate=` constructor kwargs, the shipped
+defaults otherwise) and publishes one `sense_triage_decided` for every event
+that gets a decision. Only a `react` or an `escalate` reaches the registered
+handlers, and it reaches them as one plain sentence — the triage reason plus
+the payload as `key: value` pairs, never the raw JSON — because upstream's
+bridge feeds a handler's message straight to the agent as a user turn. A drop,
+an acknowledge, or a no-change tick the gate answered is handled by triage and
+acked with no handler woken, while the bus still carries every event with its
+JSON content and full metadata, which is what the cockpit's Senses surface
+reads.
+
+`attach_triage(bus)` subscribes that same score table (PRD R9) to a bus this
+side does not fill — the plugin path no longer needs it, and attaching it to
+the channel's own bus answers every event twice. Either way the decision
+carries the band, the score, the threshold it met and a one-sentence
+machine-written reason:
 
 ```
 dbus-notify/notification scored 0.05, under the 0.35 acknowledge threshold for
@@ -106,7 +120,7 @@ Per-source overrides sit on top (`TriageTable.per_source`): ambient telemetry �
 `escalate` threshold above 1.0, which no score can reach, so a sense cannot
 escalate itself by claiming `urgency: 1.0`.
 
-`attach_triage` sits a `ChangeGate` (`hai_senses.change_gate`) in front of the
+Both paths sit a `ChangeGate` (`hai_senses.change_gate`) in front of the
 score table — nanoclaw's zero-token principle applied to the live stream: a
 no-change tick from a source with a configured `SourcePolicy` (payload fields
 to ignore, an interval to dedup across — longer than the queue's own 60s

@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import logging
 import threading
+from dataclasses import replace
 from typing import Any
 
 from openjarvis.channels._stubs import (
@@ -28,7 +29,7 @@ from openjarvis.core.registry import ChannelRegistry
 from hai_senses.change_gate import ChangeGate
 from hai_senses.config import DEFAULT_QUEUE
 from hai_senses.queue import QueuedEvent, SenseQueue
-from hai_senses.triage import SenseEventType, TriageTable
+from hai_senses.triage import ESCALATE, REACT, SenseEventType, TriageDecision, TriageTable
 
 CHANNEL_ID = "senses"
 DEFAULT_DRAIN_LIMIT = 32
@@ -49,6 +50,9 @@ class SensesChannel(BaseChannel):
         works, so tests drive a fake.
     queue_path:
         The C1 SQLite queue. Defaults to the door's.
+    table, gate:
+        The triage table and change gate the channel scores with before it
+        delivers. Default to the shipped ones.
     """
 
     channel_id = CHANNEL_ID
@@ -59,8 +63,12 @@ class SensesChannel(BaseChannel):
         bus: Any | None = None,
         queue: SenseQueue | None = None,
         queue_path: str = DEFAULT_QUEUE,
+        table: TriageTable | None = None,
+        gate: ChangeGate | None = None,
     ) -> None:
         self._bus = bus
+        self._table = TriageTable() if table is None else table
+        self._gate = ChangeGate() if gate is None else gate
         self._queue = queue
         self._queue_path = queue_path
         self._owns_queue = queue is None
@@ -167,16 +175,30 @@ class SensesChannel(BaseChannel):
                 self._stop.wait(poll_s)
 
     def _deliver(self, message: ChannelMessage) -> bool:
-        """Run every handler; publish regardless. False if any handler raised."""
+        """Publish, score, then wake the handlers only for what triage acts on.
+
+        Every event reaches the bus unchanged — the cockpit's Senses surface
+        reads the JSON content and the full metadata. Only a ``react`` or an
+        ``escalate`` reaches the registered handlers, and it reaches them as a
+        sentence rather than the raw payload, because upstream's bridge feeds a
+        handler's message straight to the agent as a user turn. A drop, an
+        acknowledge, or a tick the change gate answered is handled by triage
+        itself: no handler runs and the event is still acked.
+        """
+        data = message_event(message)
+        if self._bus is not None:
+            self._bus.publish(EventType.CHANNEL_MESSAGE_RECEIVED, data)
+        decision = _decide(self._table, self._gate, data, self._bus)
+        if decision is None or decision.action not in (REACT, ESCALATE):
+            return True
+        for_agent = replace(message, content=agent_sentence(decision, _content_payload(data)))
         ok = True
         for handler in self._handlers:
             try:
-                handler(message)
+                handler(for_agent)
             except Exception:  # noqa: BLE001 -- one bad handler must not stall the queue
                 log.exception("senses handler error")
                 ok = False
-        if self._bus is not None:
-            self._bus.publish(EventType.CHANNEL_MESSAGE_RECEIVED, message_event(message))
         return ok
 
 
@@ -213,7 +235,12 @@ def message_event(message: ChannelMessage) -> dict[str, Any]:
 def attach_triage(
     bus: Any, table: TriageTable | None = None, gate: ChangeGate | None = None
 ) -> Any:
-    """Subscribe the triage scorer to the bus; returns the subscriber callback.
+    """Subscribe the triage scorer to a bus this caller does not own.
+
+    The plugin path no longer needs it: ``SensesChannel`` scores its own
+    traffic in ``_deliver`` before it delivers, so attaching this to the same
+    bus the channel publishes on answers every event twice. It stays for a
+    caller watching a bus someone else fills with senses traffic.
 
     It reads only senses traffic, and answers every event with one
     ``SENSE_TRIAGE_DECIDED`` carrying the band, the score and the sentence.
@@ -231,25 +258,36 @@ def attach_triage(
         data = event.data
         if data.get("channel") != CHANNEL_ID:
             return
-        metadata = data.get("metadata") or {}
-        source = str(metadata.get("source", ""))
-        kind = str(metadata.get("kind", ""))
-        gated = gate.evaluate(source, kind, _content_payload(data))
-        if not gated.forward:
-            log.debug("change gate suppressed %s/%s: %s", source, kind, gated.reason)
-            return
-        decision = table.decide(
-            source=source,
-            kind=kind,
-            score=float(metadata.get("urgency", 0.0)),
-        )
+        _decide(table, gate, data, bus)
+
+    bus.subscribe(EventType.CHANNEL_MESSAGE_RECEIVED, on_message)
+    return on_message
+
+
+def _decide(
+    table: TriageTable, gate: ChangeGate, data: dict[str, Any], bus: Any | None
+) -> TriageDecision | None:
+    """Score one senses message event, publishing the decision on the bus.
+
+    ``None`` when the change gate answered the event: a no-change tick gets
+    no decision, so nothing downstream of triage wakes for it.
+    """
+    metadata = data.get("metadata") or {}
+    source = str(metadata.get("source", ""))
+    kind = str(metadata.get("kind", ""))
+    gated = gate.evaluate(source, kind, _content_payload(data))
+    if not gated.forward:
+        log.debug("change gate suppressed %s/%s: %s", source, kind, gated.reason)
+        return None
+    decision = table.decide(source=source, kind=kind, score=float(metadata.get("urgency", 0.0)))
+    if bus is not None:
         bus.publish(
             SenseEventType.SENSE_TRIAGE_DECIDED,
             {
                 "channel": CHANNEL_ID,
                 "message_id": data.get("message_id", ""),
-                "source": metadata.get("source", ""),
-                "kind": metadata.get("kind", ""),
+                "source": source,
+                "kind": kind,
                 # Carried, never re-derived: a triage decision about EXTERNAL
                 # content is itself about EXTERNAL content.
                 "taint": metadata.get("taint", ""),
@@ -260,9 +298,19 @@ def attach_triage(
                 "spike": gated.spike,
             },
         )
+    return decision
 
-    bus.subscribe(EventType.CHANNEL_MESSAGE_RECEIVED, on_message)
-    return on_message
+
+def agent_sentence(decision: TriageDecision, payload: dict[str, Any]) -> str:
+    """What a handler is handed: the triage reason, then the payload in words.
+
+    Never the JSON the bus carries — an agent handed ``{"mtime": 1757...}``
+    as a user turn answers the string rather than the event.
+    """
+    details = ", ".join(f"{key}: {value}" for key, value in sorted(payload.items()))
+    if not details:
+        return decision.reason
+    return f"{decision.reason} It reports {details}."
 
 
 def _content_payload(data: dict[str, Any]) -> dict[str, Any]:
@@ -273,4 +321,11 @@ def _content_payload(data: dict[str, Any]) -> dict[str, Any]:
     return parsed if isinstance(parsed, dict) else {}
 
 
-__all__ = ["CHANNEL_ID", "SensesChannel", "attach_triage", "message_event", "to_message"]
+__all__ = [
+    "CHANNEL_ID",
+    "SensesChannel",
+    "agent_sentence",
+    "attach_triage",
+    "message_event",
+    "to_message",
+]
