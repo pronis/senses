@@ -58,7 +58,9 @@ Run it with `python -m adapters.activitywatch` (reads the same
 (`HAI_WATCHDOG_PATHS`, `:`-separated; default the vault and `~/Downloads` —
 a tree under version control is git's job, not the sweep's) and reports a
 create/modify/delete only once the change has held unchanged across two
-consecutive polls, so a file mid-write never emits more than one event. The
+consecutive polls, so a file mid-write never emits more than one event.
+Hidden directories and dotfiles (`.git`, `.obsidian`, a plugin's own
+`.smart-env/event_logs/`) are never descended into or reported. The
 payload is the path and its mtime, never the contents. Run it with
 `python -m adapters.watchdog`.
 
