@@ -73,7 +73,9 @@ tree. Point the engine at it:
 modules = ["hai_senses.plugin"]
 ```
 
-`SensesChannel.drain()` leases a batch off the C1 queue, delivers each event to
+`connect()` starts a daemon thread that drains the queue on its own, the way
+upstream expects a channel to behave once connected; `disconnect()` stops and
+joins it. `SensesChannel.drain()` leases a batch off the C1 queue, delivers each event to
 the channel handlers and publishes it on the event bus as
 `CHANNEL_MESSAGE_RECEIVED`, then acks only the ones whose handlers all
 succeeded — so a crash mid-batch, or a handler that raises, replays instead of

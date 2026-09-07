@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
-import time
+import threading
 from typing import Any
 
 from openjarvis.channels._stubs import (
@@ -66,15 +66,33 @@ class SensesChannel(BaseChannel):
         self._owns_queue = queue is None
         self._handlers: list[ChannelHandler] = []
         self._status = ChannelStatus.DISCONNECTED
+        self._thread: threading.Thread | None = None
+        self._stop = threading.Event()
 
     # -- connection lifecycle -------------------------------------------------
 
-    def connect(self) -> None:
+    def connect(self, *, start_thread: bool = True, poll_s: float = DEFAULT_POLL_S) -> None:
+        if self._status is ChannelStatus.CONNECTED:
+            return
         if self._queue is None:
             self._queue = SenseQueue(self._queue_path)
         self._status = ChannelStatus.CONNECTED
+        if start_thread:
+            # Upstream drives a channel by holding it connected and expecting
+            # it to push messages through its handlers on its own, the way
+            # its telegram/discord channels run their own loop. Without this
+            # thread the bridge would sit connected while the queue only grew.
+            self._stop.clear()
+            self._thread = threading.Thread(
+                target=self.drain_forever, args=(poll_s,), daemon=True, name="senses-drain"
+            )
+            self._thread.start()
 
     def disconnect(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join()
+            self._thread = None
         if self._queue is not None and self._owns_queue:
             self._queue.close()
             self._queue = None
@@ -139,9 +157,14 @@ class SensesChannel(BaseChannel):
         return delivered
 
     def drain_forever(self, poll_s: float = DEFAULT_POLL_S) -> None:
-        while True:
-            if not self.drain():
-                time.sleep(poll_s)
+        while not self._stop.is_set():
+            try:
+                drained = self.drain()
+            except Exception:  # noqa: BLE001 -- one bad drain must not kill the loop
+                log.exception("senses drain loop error")
+                drained = []
+            if not drained:
+                self._stop.wait(poll_s)
 
     def _deliver(self, message: ChannelMessage) -> bool:
         """Run every handler; publish regardless. False if any handler raised."""

@@ -1,6 +1,7 @@
 """The `senses` channel: registration, the drain, taint carried, triage on the bus."""
 
 import json
+import time
 
 import pytest
 from conftest import event_body
@@ -44,10 +45,21 @@ def bus():
 
 @pytest.fixture
 def channel(bus, queue):
+    # start_thread=False: these tests drive drain() by hand to assert on one
+    # batch at a time, rather than racing a background thread doing the same.
     ch = SensesChannel(bus=bus, queue=queue)
-    ch.connect()
+    ch.connect(start_thread=False)
     yield ch
     ch.disconnect()
+
+
+def wait_for(predicate, timeout=2.0, interval=0.01):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if predicate():
+            return True
+        time.sleep(interval)
+    return predicate()
 
 
 def push(queue, **over):
@@ -177,6 +189,52 @@ def test_the_channel_is_read_only(channel):
 def test_draining_before_connect_is_an_error(queue_path):
     with pytest.raises(RuntimeError):
         SensesChannel(queue_path=str(queue_path)).drain()
+
+
+# -- the background drain thread ----------------------------------------------
+
+
+def test_connect_starts_a_thread_that_drains_on_its_own(bus, queue_path):
+    ch = SensesChannel(bus=bus, queue_path=str(queue_path))
+    ch.connect(poll_s=0.01)
+    try:
+        push(ch._queue)
+        assert wait_for(lambda: len(received(bus)) == 1)
+    finally:
+        ch.disconnect()
+
+
+def test_disconnect_stops_the_thread_and_closes_the_queue(bus, queue_path):
+    ch = SensesChannel(bus=bus, queue_path=str(queue_path))
+    ch.connect(poll_s=0.01)
+    thread = ch._thread
+    assert thread.is_alive()
+    ch.disconnect()
+    assert thread.is_alive() is False
+    with pytest.raises(RuntimeError):
+        ch.drain()
+
+
+def test_a_broken_drain_call_does_not_kill_the_loop(bus, queue_path, monkeypatch, caplog):
+    ch = SensesChannel(bus=bus, queue_path=str(queue_path))
+    real_drain = ch.drain
+    calls = {"n": 0}
+
+    def flaky_drain(limit=32):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("drain is broken")
+        return real_drain(limit)
+
+    monkeypatch.setattr(ch, "drain", flaky_drain)
+    with caplog.at_level("ERROR", logger="hai_senses.channel"):
+        ch.connect(poll_s=0.01)
+        try:
+            push(ch._queue)
+            assert wait_for(lambda: len(received(bus)) == 1)
+        finally:
+            ch.disconnect()
+    assert calls["n"] >= 2
 
 
 # -- triage on the bus -------------------------------------------------------
