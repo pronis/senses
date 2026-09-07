@@ -74,8 +74,11 @@ modules = ["hai_senses.plugin"]
 
 `SensesChannel.drain()` leases a batch off the C1 queue, delivers each event to
 the channel handlers and publishes it on the event bus as
-`CHANNEL_MESSAGE_RECEIVED`, then acks — so a crash mid-batch replays instead of
-losing. The taint the door stamped rides in `metadata["taint"]`; `trust` stays
+`CHANNEL_MESSAGE_RECEIVED`, then acks only the ones whose handlers all
+succeeded — so a crash mid-batch, or a handler that raises, replays instead of
+losing. A handler that raises on every attempt is not retried forever: after
+three failed deliveries the event is acked anyway and the drop is logged with
+its id. The taint the door stamped rides in `metadata["taint"]`; `trust` stays
 empty, because `sender` on a sense event is EXTERNAL content and never a tier.
 The channel is read-only: `send()` refuses.
 

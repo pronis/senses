@@ -33,6 +33,7 @@ from hai_senses.triage import SenseEventType, TriageTable
 CHANNEL_ID = "senses"
 DEFAULT_DRAIN_LIMIT = 32
 DEFAULT_POLL_S = 1.0
+MAX_DELIVERY_ATTEMPTS = 3
 
 log = logging.getLogger("hai_senses.channel")
 
@@ -103,20 +104,37 @@ class SensesChannel(BaseChannel):
     # -- the drain ------------------------------------------------------------
 
     def drain(self, limit: int = DEFAULT_DRAIN_LIMIT) -> list[ChannelMessage]:
-        """Lease a batch, deliver it, ack it. Returns what was delivered.
+        """Lease a batch, deliver it, ack what succeeded. Returns what was delivered.
 
-        A message is acked only after every handler and the bus have seen it,
-        so a crash mid-batch replays rather than loses (queue at-least-once).
+        A message is acked only once every handler has seen it without
+        raising, so a crash mid-batch or a handler that throws replays rather
+        than loses (queue at-least-once). A handler that throws on every
+        attempt would otherwise retry forever, so after
+        ``MAX_DELIVERY_ATTEMPTS`` failed deliveries the message is acked
+        anyway and the drop is logged, naming the id.
         """
         if self._queue is None:
             raise RuntimeError("connect() the senses channel before draining it")
         delivered: list[ChannelMessage] = []
         acked: list[int] = []
+        failed: list[int] = []
         for queued in self._queue.lease(limit=limit):
             message = to_message(queued)
-            self._deliver(message)
+            if self._deliver(message):
+                acked.append(queued.id)
+            else:
+                failed.append(queued.id)
             delivered.append(message)
-            acked.append(queued.id)
+        if failed:
+            attempts = self._queue.fail(failed)
+            for event_id in failed:
+                if attempts.get(event_id, 0) >= MAX_DELIVERY_ATTEMPTS:
+                    log.error(
+                        "senses event %s dropped after %d failed deliveries",
+                        event_id,
+                        MAX_DELIVERY_ATTEMPTS,
+                    )
+                    acked.append(event_id)
         self._queue.ack(acked)
         return delivered
 
@@ -125,14 +143,18 @@ class SensesChannel(BaseChannel):
             if not self.drain():
                 time.sleep(poll_s)
 
-    def _deliver(self, message: ChannelMessage) -> None:
+    def _deliver(self, message: ChannelMessage) -> bool:
+        """Run every handler; publish regardless. False if any handler raised."""
+        ok = True
         for handler in self._handlers:
             try:
                 handler(message)
             except Exception:  # noqa: BLE001 -- one bad handler must not stall the queue
                 log.exception("senses handler error")
+                ok = False
         if self._bus is not None:
             self._bus.publish(EventType.CHANNEL_MESSAGE_RECEIVED, message_event(message))
+        return ok
 
 
 def to_message(queued: QueuedEvent) -> ChannelMessage:

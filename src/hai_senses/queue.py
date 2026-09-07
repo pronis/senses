@@ -32,7 +32,8 @@ CREATE TABLE IF NOT EXISTS events (
     taint        TEXT    NOT NULL,
     received_at  REAL    NOT NULL,
     leased_until REAL    NOT NULL DEFAULT 0,
-    acked        INTEGER NOT NULL DEFAULT 0
+    acked        INTEGER NOT NULL DEFAULT 0,
+    attempts     INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS events_dedup ON events (source, kind, payload_hash, received_at);
 CREATE INDEX IF NOT EXISTS events_pending ON events (acked, leased_until, id);
@@ -59,6 +60,10 @@ class SenseQueue:
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA synchronous=FULL")
         self._db.executescript(_SCHEMA)
+        try:  # a queue db from before the attempts column existed
+            self._db.execute("ALTER TABLE events ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
+        except sqlite3.OperationalError:
+            pass
         self._lock = threading.Lock()
 
     def close(self) -> None:
@@ -115,6 +120,26 @@ class SenseQueue:
             return
         with self._lock, self._db:
             self._db.executemany("UPDATE events SET acked=1 WHERE id=?", [(i,) for i in ids])
+
+    def fail(self, ids: list[int]) -> dict[int, int]:
+        """Record a failed delivery: bump `attempts`, free the lease for retry.
+
+        Returns each id's new attempt count, so a caller can decide whether
+        the row has failed enough times to give up on.
+        """
+        if not ids:
+            return {}
+        placeholders = ",".join("?" * len(ids))
+        with self._lock, self._db:
+            self._db.execute(
+                f"UPDATE events SET attempts = attempts + 1, leased_until = 0"
+                f" WHERE id IN ({placeholders})",
+                ids,
+            )
+            rows = self._db.execute(
+                f"SELECT id, attempts FROM events WHERE id IN ({placeholders})", ids
+            ).fetchall()
+        return {int(row["id"]): int(row["attempts"]) for row in rows}
 
     def pending(self) -> int:
         with self._lock:
