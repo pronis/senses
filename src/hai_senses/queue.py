@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -58,15 +59,17 @@ class SenseQueue:
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA synchronous=FULL")
         self._db.executescript(_SCHEMA)
+        self._lock = threading.Lock()
 
     def close(self) -> None:
-        self._db.close()
+        with self._lock:
+            self._db.close()
 
     def append(self, event: SenseEvent, now: float | None = None) -> tuple[int, bool]:
         """Store one event. Returns `(id, deduped)`; a duplicate keeps the first row's id."""
         now = time.time() if now is None else now
         digest = event.payload_hash
-        with self._db:
+        with self._lock, self._db:
             row = self._db.execute(
                 "SELECT id FROM events WHERE source=? AND kind=? AND payload_hash=?"
                 " AND received_at > ? ORDER BY id DESC LIMIT 1",
@@ -95,7 +98,7 @@ class SenseQueue:
     ) -> list[QueuedEvent]:
         """Hand out up to `limit` unacked events whose previous lease has expired."""
         now = time.time() if now is None else now
-        with self._db:
+        with self._lock, self._db:
             rows = self._db.execute(
                 "SELECT * FROM events WHERE acked=0 AND leased_until<=? ORDER BY id LIMIT ?",
                 (now, limit),
@@ -110,17 +113,18 @@ class SenseQueue:
     def ack(self, ids: list[int] | tuple[int, ...]) -> None:
         if not ids:
             return
-        with self._db:
+        with self._lock, self._db:
             self._db.executemany("UPDATE events SET acked=1 WHERE id=?", [(i,) for i in ids])
 
     def pending(self) -> int:
-        row = self._db.execute("SELECT COUNT(*) AS n FROM events WHERE acked=0").fetchone()
+        with self._lock:
+            row = self._db.execute("SELECT COUNT(*) AS n FROM events WHERE acked=0").fetchone()
         return int(row["n"])
 
     def purge_acked(self, now: float | None = None) -> int:
         """Drop acked rows past the dedup window — they can no longer suppress anything."""
         now = time.time() if now is None else now
-        with self._db:
+        with self._lock, self._db:
             cur = self._db.execute(
                 "DELETE FROM events WHERE acked=1 AND received_at <= ?",
                 (now - self.dedup_window_s,),
