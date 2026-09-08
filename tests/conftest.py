@@ -20,7 +20,7 @@ def queue(queue_path):
 
 @pytest.fixture
 def config(queue_path):
-    return Config(token=TOKEN, host="127.0.0.1", port=0, queue_path=str(queue_path))
+    return Config(tokens={"gateway": TOKEN}, host="127.0.0.1", port=0, queue_path=str(queue_path))
 
 
 def event_body(**over):

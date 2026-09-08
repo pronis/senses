@@ -4,11 +4,17 @@ from __future__ import annotations
 
 import ipaddress
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from hai_senses.auth import GATEWAY
+
 DEFAULT_PORT = 18702
 DEFAULT_TOKEN_FILE = "~/.config/hai/token"
+# One file per principal: `tokens/gateway`, `tokens/senses`, ... The single file above is
+# the pre-migration shape and stays readable, so an already-installed box keeps working.
+DEFAULT_TOKEN_DIR = "~/.config/hai/tokens"
 DEFAULT_QUEUE = "~/.local/state/hai-senses/queue.db"
 MAX_BODY_BYTES = 256 * 1024
 ALLOW_LAN_ENV = "HAI_SENSES_ALLOW_LAN"
@@ -20,7 +26,8 @@ class ConfigError(RuntimeError):
 
 @dataclass(frozen=True)
 class Config:
-    token: str
+    # principal name -> that caller's own secret. Authorization reads the name.
+    tokens: Mapping[str, str]
     host: str = "127.0.0.1"
     port: int = DEFAULT_PORT
     queue_path: str = DEFAULT_QUEUE
@@ -29,8 +36,9 @@ class Config:
     def from_env(cls, env: dict[str, str] | None = None) -> Config:
         env = os.environ if env is None else env
         token_file = Path(env.get("HAI_TOKEN_FILE", DEFAULT_TOKEN_FILE)).expanduser()
+        token_dir = Path(env.get("HAI_TOKEN_DIR", DEFAULT_TOKEN_DIR)).expanduser()
         return cls(
-            token=read_token(token_file),
+            tokens=read_tokens(token_dir, token_file),
             host=_validate_host(env.get("HAI_SENSES_HOST", "127.0.0.1"), env),
             port=int(env.get("HAI_SENSES_PORT", DEFAULT_PORT)),
             queue_path=env.get("HAI_SENSES_QUEUE", DEFAULT_QUEUE),
@@ -51,6 +59,38 @@ def _validate_host(host: str, env: dict[str, str]) -> str:
             f"set {ALLOW_LAN_ENV}=1 to bind beyond localhost"
         )
     return host
+
+
+def read_tokens(token_dir: Path, legacy_file: Path) -> dict[str, str]:
+    """The token store: principal name -> that principal's own secret.
+
+    `token_dir` holds one file per principal, named after it. A box that has not re-run
+    `install.sh` has no such directory, only the pre-migration shared file — that secret
+    is loaded as `gateway`, the authority every holder of that file already has today.
+    """
+    tokens: dict[str, str] = {}
+    if token_dir.is_dir():
+        for path in sorted(token_dir.iterdir()):
+            if not path.is_file():
+                continue
+            # Same 0600 rule the single file has always carried: a per-principal token is
+            # the same secret in a smaller blast radius, not a weaker one.
+            secret = read_token(path)
+            if secret:
+                tokens[path.name] = secret
+    if tokens:
+        return tokens
+    return {GATEWAY: read_token(legacy_file)}
+
+
+def token_for(tokens: Mapping[str, str], principal: str) -> str:
+    """The secret this caller presents. Before migration the store holds only the one
+    shared secret, and every caller presents it — exactly today's behaviour."""
+    if principal in tokens:
+        return tokens[principal]
+    if set(tokens) == {GATEWAY}:
+        return tokens[GATEWAY]
+    raise ConfigError(f"no token for principal {principal!r} in the token store")
 
 
 def read_token(path: Path) -> str:

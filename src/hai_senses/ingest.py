@@ -11,7 +11,7 @@ import logging
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-from hai_senses.auth import is_authorized
+from hai_senses.auth import principal
 from hai_senses.config import MAX_BODY_BYTES, Config
 from hai_senses.event import InvalidEvent, SenseEvent
 from hai_senses.queue import SenseQueue
@@ -67,10 +67,10 @@ class _Handler(BaseHTTPRequestHandler):
         self._json(202, {"id": event_id, "deduped": deduped, "taint": event.taint})
 
     def _authorized(self) -> bool:
-        if is_authorized(self.headers, self._server.config.token):
+        if principal(self.headers, self._server.config.tokens) is not None:
             return True
         # Rule 5: no body is read and nothing is queued from an unauthenticated caller.
-        self._json(401, {"error": "shared local token required"})
+        self._json(401, {"error": "local token required"})
         return False
 
     def _json(self, status: int, body: dict[str, Any]) -> None:

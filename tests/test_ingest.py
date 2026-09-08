@@ -163,7 +163,7 @@ def test_config_reads_port_18702_by_default(tmp_path):
     path.write_text(TOKEN)
     path.chmod(0o600)
     config = Config.from_env({"HAI_TOKEN_FILE": str(path)})
-    assert (config.host, config.port, config.token) == ("127.0.0.1", 18702, TOKEN)
+    assert (config.host, config.port, config.tokens) == ("127.0.0.1", 18702, {"gateway": TOKEN})
 
 
 def test_a_non_loopback_host_is_refused(tmp_path):
