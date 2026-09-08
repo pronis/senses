@@ -478,8 +478,8 @@ requires-dist = [
     { name = "aioresponses", marker = "extra == 'dev'", specifier = ">=0.7" },
     { name = "jeepney", specifier = ">=0.9.0" },
     { name = "matrix-nio", marker = "extra == 'matrix'", specifier = ">=0.24" },
-    { name = "openjarvis", marker = "extra == 'bridge'", directory = "../.wt/evolve" },
-    { name = "openjarvis", marker = "extra == 'matrix'", directory = "../.wt/evolve" },
+    { name = "openjarvis", marker = "extra == 'bridge'", directory = "../EvolveJarvis" },
+    { name = "openjarvis", marker = "extra == 'matrix'", directory = "../EvolveJarvis" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.6" },
 ]
@@ -1050,7 +1050,7 @@ wheels = [
 
 [[package]]
 name = "openjarvis"
-source = { directory = "../.wt/evolve" }
+source = { directory = "../EvolveJarvis" }
 dependencies = [
     { name = "click" },
     { name = "datasets" },
@@ -1173,7 +1173,7 @@ requires-dist = [
 provides-extras = ["afm", "browser", "channel-discord", "channel-gmail", "channel-line", "channel-mastodon", "channel-messenger", "channel-nostr", "channel-reddit", "channel-rocketchat", "channel-slack", "channel-telegram", "channel-twilio", "channel-twitch", "channel-twitter", "channel-viber", "channel-xmpp", "channel-zulip", "dashboard", "desktop", "dev", "docs", "energy-all", "energy-amd", "energy-apple", "eval-sheets", "eval-wandb", "framework-comparison", "gpu-metrics", "inference-cloud", "inference-gemma", "inference-google", "inference-litellm", "inference-mlx", "inference-vllm", "learning-dspy", "learning-gepa", "media", "memory-bm25", "memory-colbert", "memory-faiss", "memory-pdf", "mining-pearl-cpu", "mining-pearl-vllm", "openhands", "orchestrator-training", "pdf", "sandbox-docker", "sandbox-wasm", "scheduler", "security-signing", "server", "speech", "speech-deepgram", "tools-search"]
 
 [package.metadata.requires-dev]
-desktop-native = [{ name = "openjarvis-rust", directory = "../.wt/evolve/rust/crates/openjarvis-python" }]
+desktop-native = [{ name = "openjarvis-rust", directory = "../EvolveJarvis/rust/crates/openjarvis-python" }]
 dev = [{ name = "maturin", specifier = ">=1.12.6" }]
 
 [[package]]
