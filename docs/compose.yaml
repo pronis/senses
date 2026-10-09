@@ -23,7 +23,32 @@ services:
       TUWUNEL_SERVER_NAME: "hai.example.org" # placeholder — never a real domain here
       TUWUNEL_ALLOW_REGISTRATION: "false" # closed: only the bridges and hai-senses log in
       TUWUNEL_REGISTRATION_TOKEN: "REPLACE_ME_registration_token"
+      TUWUNEL_ALLOW_FEDERATION: "false" # D.73: tailnet-only hub, not reachable from other servers
       TUWUNEL_DATABASE_PATH: "/var/lib/tuwunel"
+      # D.73: the group's Matrix account IS their Forgejo account. Forgejo
+      # is not in Tuwunel's documented provider list but speaks standard
+      # OIDC — proven against a local Forgejo+Tuwunel pair by
+      # scripts/matrix-sso-probe.py. Create the OAuth2 application under the
+      # Forgejo account that will own it (Settings > Applications, or
+      # `POST /api/v1/user/applications/oauth2`), then patch its
+      # `redirect_uris` to the callback_url below once Forgejo hands back a
+      # client_id (the callback path embeds it and can't be known sooner).
+      TUWUNEL_IDENTITY_PROVIDER__0__BRAND: "forgejo"
+      TUWUNEL_IDENTITY_PROVIDER__0__CLIENT_ID: "REPLACE_ME_forgejo_oauth_client_id"
+      TUWUNEL_IDENTITY_PROVIDER__0__CLIENT_SECRET: "REPLACE_ME_forgejo_oauth_client_secret"
+      TUWUNEL_IDENTITY_PROVIDER__0__ISSUER_URL: "https://forgejo.example.org/" # must equal the "issuer" Forgejo's own /.well-known/openid-configuration reports, trailing slash included
+      TUWUNEL_IDENTITY_PROVIDER__0__CALLBACK_URL: "https://hai.example.org/_matrix/client/unstable/login/sso/callback/REPLACE_ME_forgejo_oauth_client_id"
+      TUWUNEL_IDENTITY_PROVIDER__0__DEFAULT: "true"
+      # Do NOT set userid_claims: the default ("all") already prefers
+      # Forgejo's preferred_username over its numeric sub — proven by the
+      # probe. Do NOT set trusted: true — that's for providers under the
+      # same admin's full control being used to adopt pre-existing accounts,
+      # which does not apply here.
+      # CHECK_COOKIE defaults to true (verifies the SSO redirect's anti-CSRF
+      # cookie on callback) and must stay true once this sits behind TLS —
+      # the probe only disabled it because the cookie is marked Secure and
+      # plain HTTP silently drops it, which would otherwise look like a
+      # broken callback with no TLS to blame.
     volumes:
       - tuwunel-data:/var/lib/tuwunel
       # Each bridge's registration.yaml lands here once generated (see above).
