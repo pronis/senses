@@ -69,7 +69,7 @@ class MatrixNioChannel(BaseChannel):
     homeserver, user_id, access_token, device_id:
         Login material for ``AsyncClient.restore_login`` — no password flow,
         so no interactive login ever happens here (that is the owner's step,
-        see ``docs/compose.yaml``). Each falls back to a ``MATRIX_*`` env var.
+        see ``hai-texting/docs/compose.yaml``). Each falls back to a ``MATRIX_*`` env var.
     bus:
         The event bus to publish on. Anything with ``publish(event_type, data)``
         works, so tests drive a fake.

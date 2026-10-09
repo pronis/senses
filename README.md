@@ -166,7 +166,7 @@ channel.
 
 Unlike `senses`, this channel is a real two-way client: `connect()` logs in
 with `restore_login` (no password flow — pairing a login is the owner's step,
-see `docs/compose.yaml`) and runs `AsyncClient.sync_forever()` on its own
+see `hai-texting/docs/compose.yaml`) and runs `AsyncClient.sync_forever()` on its own
 thread and event loop. Every inbound `m.room.message` is delivered to
 registered handlers and published as `CHANNEL_MESSAGE_RECEIVED`, stamped
 `taint: EXTERNAL` unconditionally — a Matrix event is external content by
@@ -194,7 +194,7 @@ Needs the engine (`ChannelRegistry`, `security.trust`), so it lives behind
 the `matrix` extra along with `matrix-nio`. Tests
 (`tests/test_matrix_channel.py`) drive a real `nio.AsyncClient` against
 `aioresponses`-mocked HTTP — no real homeserver, no real credentials.
-`docs/compose.yaml` is the reference stack this channel talks to: a Tuwunel
+`hai-texting/docs/compose.yaml` (the Matrix hub moved to `hai-texting`, D.73) is the reference stack this channel talks to: a Tuwunel
 homeserver plus mautrix-whatsapp/mautrix-signal bridges, every credential a
 placeholder — generating each bridge's registration and pairing a real login
 are the owner's step, not something a task should script.
