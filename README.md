@@ -146,6 +146,12 @@ read-only monitor, never the notification server itself — and forwards each
 toast to the door with an urgency lifted from the notification's own
 `urgency` hint (0/1/2 → 0.2/0.5/1.0). Run with `uv run python adapters/dbus_notify.py`.
 
+A notification from a desktop messenger app (Signal, Slack, Element and so on) keeps its app
+name, but its summary becomes "New message" and its body is emptied, both in the event sent to
+the door and in `system.json`, so chat text never reaches the engine or a cloud model. The app
+list is the comma-separated `HAI_SENSES_MESSENGER_APPS` (matched case-insensitively); unset, it
+covers the common Linux chat clients, and setting it replaces that list entirely.
+
 ## The real Matrix channel (`matrix/`)
 
 `matrix.channel.MatrixNioChannel` registers a `matrix-nio` channel in

@@ -18,6 +18,12 @@ DEFAULT_TOKEN_DIR = "~/.config/hai/tokens"
 DEFAULT_QUEUE = "~/.local/state/hai-senses/queue.db"
 MAX_BODY_BYTES = 256 * 1024
 ALLOW_LAN_ENV = "HAI_SENSES_ALLOW_LAN"
+# Chat apps whose notification text never enters HAI OS (names as they send them over D-Bus,
+# matched case-insensitively). Not checked against a live capture of each app.
+DEFAULT_MESSENGER_APPS = (
+    "Signal", "WhatsApp", "whatsapp-for-linux", "ZapZap", "WasIstLos", "Telegram Desktop",
+    "Telegram", "Element", "Cinny", "Slack", "Discord", "Beeper", "Fractal", "Nheko",
+)  # fmt: skip
 
 
 class ConfigError(RuntimeError):
@@ -31,6 +37,7 @@ class Config:
     host: str = "127.0.0.1"
     port: int = DEFAULT_PORT
     queue_path: str = DEFAULT_QUEUE
+    messenger_apps: tuple[str, ...] = DEFAULT_MESSENGER_APPS
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> Config:
@@ -42,7 +49,14 @@ class Config:
             host=_validate_host(env.get("HAI_SENSES_HOST", "127.0.0.1"), env),
             port=int(env.get("HAI_SENSES_PORT", DEFAULT_PORT)),
             queue_path=env.get("HAI_SENSES_QUEUE", DEFAULT_QUEUE),
+            messenger_apps=_split_apps(env.get("HAI_SENSES_MESSENGER_APPS")),
         )
+
+
+def _split_apps(raw: str | None) -> tuple[str, ...]:
+    if raw is None:
+        return DEFAULT_MESSENGER_APPS
+    return tuple(name.strip() for name in raw.split(",") if name.strip())
 
 
 def _validate_host(host: str, env: dict[str, str]) -> str:
