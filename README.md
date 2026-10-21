@@ -85,7 +85,9 @@ handlers only what triage says to act on, then acks only the ones whose
 handlers all succeeded — so a crash mid-batch, or a handler that raises, replays instead of
 losing. A handler that raises on every attempt is not retried forever: after
 three failed deliveries the event is acked anyway and the drop is logged with
-its id. The taint the door stamped rides in `metadata["taint"]`; `trust` stays
+its id. Once a minute, and on the first pass after a start, the drain loop purges acked rows
+older than the dedup window, so a notification's text is not kept once it has been delivered.
+The taint the door stamped rides in `metadata["taint"]`; `trust` stays
 empty, because `sender` on a sense event is EXTERNAL content and never a tier.
 The channel is read-only: `send()` refuses.
 
