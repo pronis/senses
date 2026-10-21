@@ -218,6 +218,29 @@ def test_connect_starts_a_thread_that_drains_on_its_own(bus, queue_path):
         ch.disconnect()
 
 
+def test_the_drain_thread_purges_acked_rows_past_the_dedup_window(bus, queue, queue_path):
+    now = time.time()
+    old = now - 3600
+
+    def add(text, at):
+        return queue.append(SenseEvent.parse(event_body(payload={"body": text})), now=at)[0]
+
+    stale_acked, fresh_acked, stale_unacked = add("a", old), add("b", now), add("c", old)
+    queue.ack([stale_acked, fresh_acked])
+    queue.lease(limit=1, lease_s=3600, now=now)  # park the unacked row so the drain leaves it be
+
+    def ids():
+        return sorted(r["id"] for r in queue._db.execute("SELECT id FROM events"))
+
+    ch = SensesChannel(bus=bus, queue_path=str(queue_path))
+    ch.connect(poll_s=0.01)
+    try:
+        assert wait_for(lambda: stale_acked not in ids())
+        assert ids() == sorted([fresh_acked, stale_unacked])
+    finally:
+        ch.disconnect()
+
+
 def test_disconnect_stops_the_thread_and_closes_the_queue(bus, queue_path):
     ch = SensesChannel(bus=bus, queue_path=str(queue_path))
     ch.connect(poll_s=0.01)

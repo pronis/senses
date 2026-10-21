@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import logging
 import threading
+import time
 from dataclasses import replace
 from typing import Any
 
@@ -35,6 +36,7 @@ CHANNEL_ID = "senses"
 DEFAULT_DRAIN_LIMIT = 32
 DEFAULT_POLL_S = 1.0
 MAX_DELIVERY_ATTEMPTS = 3
+PURGE_EVERY_S = 60.0
 
 log = logging.getLogger("hai_senses.channel")
 
@@ -165,8 +167,14 @@ class SensesChannel(BaseChannel):
         return delivered
 
     def drain_forever(self, poll_s: float = DEFAULT_POLL_S) -> None:
+        last_purge = float("-inf")  # first pass purges: a restart clears what piled up
         while not self._stop.is_set():
             try:
+                if time.monotonic() - last_purge >= PURGE_EVERY_S:
+                    # Acked rows hold other people's message text and suppress nothing
+                    # once the dedup window passes, so they are not kept past it.
+                    self._queue.purge_acked()
+                    last_purge = time.monotonic()
                 drained = self.drain()
             except Exception:  # noqa: BLE001 -- one bad drain must not kill the loop
                 log.exception("senses drain loop error")
