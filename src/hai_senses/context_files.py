@@ -2,11 +2,12 @@
 under one directory, so R4's dispatch briefing reads one ordered set of files
 instead of querying every sense (PRD "desktop senses contract").
 
-Five files, one per facet of "what's happening right now":
+Six files, one per facet of "what's happening right now":
   active_window  - C3 ActivityWatch currentwindow bucket (app, title)
   activity       - C3 ActivityWatch afkstatus bucket (away/active, duration)
   system         - C2 D-Bus notify (the latest desktop notification)
   workspace      - C4 watchdog (recently changed files under the watched roots)
+  machine        - machine adapter (CPU temp and load, RAM, battery, power, GPU awake)
   network        - C3 ActivityWatch reachability (is the AW sense itself up)
 
 READ_PRIORITY is the order a dispatch briefing reads them in: what the owner
@@ -33,9 +34,12 @@ BUDGET_TOKENS: dict[str, int] = {
     "activity": 40,
     "system": 120,
     "workspace": 200,
+    "machine": 60,
     "network": 40,
 }
-READ_PRIORITY: tuple[str, ...] = ("active_window", "activity", "system", "workspace", "network")
+READ_PRIORITY: tuple[str, ...] = (
+    "active_window", "activity", "system", "workspace", "machine", "network",
+)
 BYTES_PER_TOKEN = 4
 
 log = logging.getLogger("hai_senses.context_files")

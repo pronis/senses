@@ -66,6 +66,27 @@ Hidden directories and dotfiles (`.git`, `.obsidian`, a plugin's own
 payload is the path and its mtime, never the contents. Run it with
 `python -m adapters.watchdog`.
 
+`adapters/machine.py` reads the box's vitals every 5 s from sysfs and
+`/proc`, the same readings polybar shows: CPU package temperature, CPU and
+RAM use, battery level and state, mains or battery, power draw (the battery
+gauge when draining, the psys RAPL counter on mains) and whether the NVIDIA
+card is awake. Every poll overwrites the `machine` context file; an event
+goes through the door only on an edge, as `source: "machine"`:
+
+| kind | when | urgency |
+|---|---|---|
+| `cpu_hot` / `cpu_cooled` | package temp reaches `HAI_MACHINE_CPU_HOT_C` (90) / falls 10 °C under it | 0.6 / 0.2 |
+| `memory_high` / `memory_ok` | RAM use reaches `HAI_MACHINE_RAM_HIGH_PCT` (90) / falls 10 points under it | 0.5 / 0.2 |
+| `battery_low` | draining and at or under `HAI_MACHINE_BATTERY_LOW_PCT` (15); plugging in clears it | 0.6 |
+| `on_battery` / `on_mains` | the power source changed | 0.4 / 0.3 |
+| `gpu_awake` / `gpu_asleep` | the NVIDIA card's runtime power state changed | 0.2 |
+
+Every urgency sits under the react band, so a machine event is shown in the
+cockpit's Senses table and never wakes the agent. A reading the box does not
+offer (no battery, no NVIDIA card, a root-only RAPL counter) is left out of
+both, and the GPU's temperature is never read, since `nvidia-smi` wakes the
+card. Run it with `python -m adapters.machine`.
+
 ## The channel bridge and triage (`bridge` extra)
 
 `hai_senses.channel` registers a `senses` channel in OpenJarvis's
@@ -233,6 +254,7 @@ every sense:
 | `activity.json` | activitywatch (afkstatus bucket) | 40 tokens |
 | `system.json` | dbus-notify (latest desktop notification) | 120 tokens |
 | `workspace.json` | watchdog (recent settled file changes) | 200 tokens |
+| `machine.json` | machine (CPU temp and load, RAM, battery, power, GPU awake) | 60 tokens |
 | `network.json` | activitywatch (is AW itself reachable) | 40 tokens |
 
 `context_files.write_state(name, state)` overwrites the file atomically and
@@ -244,7 +266,7 @@ sense's real job of forwarding the event to the ingest door.
 
 `context_files.read_context()` is the reader R4 calls: it returns every file
 present, in `READ_PRIORITY` order (`active_window`, `activity`, `system`,
-`workspace`, `network` — what the owner is doing right now outranks
+`workspace`, `machine`, `network` — what the owner is doing right now outranks
 background telemetry) and silently skips a file no adapter has written yet,
 same house rule as the senses themselves: absence is never fabricated as
 empty.
