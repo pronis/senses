@@ -2,33 +2,21 @@
 
 ## What it owns
 
-Spec 2: the door everything the machine notices comes through. One authenticated
-POST on `:18702`, taint stamped at the door, a durable queue behind it, a triage
-score per event, and the local adapters that push into it — ActivityWatch,
-session-bus notifications, a file watchdog. It also owns the `senses` channel
-that drains the queue onto the OpenJarvis bus, and the runtime-context files the
-adapters keep current.
+Spec 2: the door everything the machine notices comes through. One authenticated POST on `:18702`, taint stamped at the door, a durable queue behind it, a triage score per event, and the local adapters that push into it — ActivityWatch, session-bus notifications, a file watchdog. It also owns the `senses` channel that drains the queue onto the OpenJarvis bus, and the runtime-context files the adapters keep current.
 
-Callers do their own work: a source polls itself and POSTs. The door never
-reaches out to fetch anything, and never decides what an event means beyond its
-triage band.
+Callers do their own work: a source polls itself and POSTs. The door never reaches out to fetch anything, and never decides what an event means beyond its triage band.
 
 ## Contract
 
-- Spec: Spec 2 — ingest, `EXTERNAL` taint stamped at the door, durable queue
-  (rule 2), shared local token (rule 5).
+- Spec: Spec 2 — ingest, `EXTERNAL` taint stamped at the door, durable queue (rule 2), shared local token (rule 5).
 - Port: `127.0.0.1:18702`, the ingest door.
 - Auth: the shared local token, checked by `auth.py`, same as every sidecar port.
 
 ## How it enters OpenJarvis
 
-`[plugins] modules = ["hai_senses.plugin"]` plus `[channel] enabled = true,
-default_channel = "senses"` — registering `ChannelRegistry` key `senses`.
+`[plugins] modules = ["hai_senses.plugin"]` plus `[channel] enabled = true, default_channel = "senses"` — registering `ChannelRegistry` key `senses`.
 
-Not yet importable from the gateway venv. The decided fix is a `PYTHONPATH`
-drop-in naming `hai-senses/src`, never installing the sidecar into that venv.
-`matrix.plugin` stays out of `modules` for the same reason: it lives outside
-`src/`.
+Not yet importable from the gateway venv. The decided fix is a `PYTHONPATH` drop-in naming `hai-senses/src`, never installing the sidecar into that venv. `matrix.plugin` stays out of `modules` for the same reason: it lives outside `src/`.
 
 ## Seams
 
@@ -64,22 +52,16 @@ drop-in naming `hai-senses/src`, never installing the sidecar into that venv.
 
 ## Gate
 
-`./.conductor-check` — `uv sync --locked`, `ruff check .`, `pytest tests`, then a
-dirty-tree check. Closes with `OK: ruff pytest`.
+`./.conductor-check` — `uv sync --locked`, `ruff check .`, `pytest tests`, then a dirty-tree check. Closes with `OK: ruff pytest`.
 
 ## What breaks it
 
 - A `ChannelRegistry` rename in the fork behind `channel.py`.
-- Installing this sidecar into the gateway venv instead of adding the
-  `PYTHONPATH` drop-in: the decided fix is the drop-in, and the other shape has
-  been rejected.
-- `matrix.plugin` being added to `[plugins] modules` while it lives outside
-  `src/` — the loader cannot import it from there.
-- ActivityWatch down: `curl` exit 7. The adapter must report that, never
-  estimate the events it did not get.
+- Installing this sidecar into the gateway venv instead of adding the `PYTHONPATH` drop-in: the decided fix is the drop-in, and the other shape has been rejected.
+- `matrix.plugin` being added to `[plugins] modules` while it lives outside `src/` — the loader cannot import it from there.
+- ActivityWatch down: `curl` exit 7. The adapter must report that, never estimate the events it did not get.
 - The token file absent: every POST is 401 and the door is silent, not loud.
 
 ## Decisions
 
-`BATCH.md` — the batch reports, including the Matrix stack go/no-go still open
-on review day.
+`BATCH.md` — the batch reports, including the Matrix stack go/no-go still open on review day.
