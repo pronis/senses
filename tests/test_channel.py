@@ -302,6 +302,16 @@ def test_a_decision_carries_one_machine_written_sentence(channel, queue, bus):
     )
 
 
+def test_a_decision_names_its_app_but_never_carries_the_text(channel, queue, bus):
+    push(queue, payload={"app": "Signal", "summary": "Ana", "body": "see you at noon"})
+    push(queue, source="activitywatch", kind="afk", payload={"status": "afk"}, urgency=0.2)
+    channel.drain()
+    first, second = decisions(bus)
+    assert first["subject"] == "Signal"
+    assert second["subject"] == ""
+    assert not any("Ana" in str(v) or "noon" in str(v) for v in first.values())
+
+
 def test_a_custom_table_changes_the_decisions(queue, bus):
     table = TriageTable(thresholds={DROP: 0.0, ACKNOWLEDGE: 0.9, REACT: 0.95, ESCALATE: 0.99})
     channel = SensesChannel(bus=bus, queue=queue, table=table)

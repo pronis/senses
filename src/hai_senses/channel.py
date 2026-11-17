@@ -299,6 +299,9 @@ def _decide(
                 # Carried, never re-derived: a triage decision about EXTERNAL
                 # content is itself about EXTERNAL content.
                 "taint": metadata.get("taint", ""),
+                # The app's name only, so the Senses table can say which thing it
+                # judged; the summary and body stay off the bus like all content.
+                "subject": str(_content_payload(data).get("app") or ""),
                 "action": decision.action,
                 "score": decision.score,
                 "threshold": decision.threshold,
