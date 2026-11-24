@@ -109,6 +109,10 @@ Unlike `senses`, this channel is a real two-way client: `connect()` logs in with
 
 Needs the engine (`ChannelRegistry`, `security.trust`), so it lives behind the `matrix` extra along with `matrix-nio`. Tests (`tests/test_matrix_channel.py`) drive a real `nio.AsyncClient` against `aioresponses`-mocked HTTP — no real homeserver, no real credentials. `hai-texting/docs/compose.yaml` (the Matrix hub moved to `hai-texting`, D.73) is the reference stack this channel talks to: a Tuwunel homeserver plus mautrix-whatsapp/mautrix-signal bridges, every credential a placeholder — generating each bridge's registration and pairing a real login are the owner's step, not something a task should script.
 
+## The desktop senses addon (`addons/sources`)
+
+The ActivityWatch poller, the file watchdog and the D-Bus notification monitor are the `senses-sources` addon: a `hai-addon.toml` with their three systemd units, off in a fresh install and kept on for every box that ran them before. The machine-vitals adapter stays core, because the status panel reads its `machine` context file.
+
 ## Background slot gates (`adapters/dream_gate.*`)
 
 Two cheap, independent checks a scheduler runs before paying for a dream-tick agent turn (Blueprint §Background: the AFK gate the field survey found nowhere, plus nanoclaw's zero-token change gate).
