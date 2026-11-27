@@ -28,7 +28,7 @@ Every task's own observable was re-run at this HEAD and holds: `test_ingest.py` 
 
 - **The D-Bus end-to-end test** (`test_dbus_notify.py::test_a_real_toast_is_monitored_and_forwarded`) skips wherever `AF_UNIX` is blocked, which every conductor sandbox is. Its assertion was re-checked by reading the path instead: the driver sends `{"urgency": ("y", 2)}` and `_URGENCY_HINT[2] == 1.0`, and the mapping itself is covered by unit tests that do run. The unsandboxed gate runs the real one.
 - **The AFK gate against a live ActivityWatch.** Tests drive a fake AW server; a sandboxed call has its own network namespace and cannot reach the real `:5600`. First real reading is the owner's, from the runbook.
-- **The Matrix channel against a real homeserver.** Tests mock HTTP through `aioresponses`; login, bridge registration and pairing need credentials.
+- **The Matrix channel against a real homeserver.** Tests use a loopback `aiohttp.web` fake homeserver; login, bridge registration and pairing need credentials.
 - **The ingest door on the real `:18702`,** and both adapters against the real desktop: everything here binds port 0 in-process.
 
 ### What later batches may rely on

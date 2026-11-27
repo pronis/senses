@@ -1,21 +1,19 @@
 """The real Matrix channel: registration, inbound sync, outbound send.
 
 Everything here runs against a real ``nio.AsyncClient`` with its HTTP layer
-mocked by aioresponses — no real homeserver, no real credentials, matching
+served by a loopback aiohttp.web fake — no real homeserver, no real credentials, matching
 Spec 2's "never against a live service" testing rule for this repo.
 """
 
 import asyncio
-import re
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 import pytest
-from aioresponses import aioresponses
+from aiohttp import web
+from aiohttp.test_utils import TestServer
 
 from matrix.channel import CHANNEL_ID, MatrixNioChannel, message_event
-
-SYNC_URL = re.compile(r".*/_matrix/client/.*/sync.*")
-SEND_URL = re.compile(r".*/_matrix/client/.*/send/.*")
 
 HOMESERVER = "https://matrix.example.org"
 BOT = "@bot:example.org"
@@ -101,10 +99,28 @@ def received(bus):
     return bus.of(EventType.CHANNEL_MESSAGE_RECEIVED)
 
 
+@asynccontextmanager
+async def fake_homeserver(client, *, sync=None, send=(200, {"event_id": "$2"})):
+    """Loopback Matrix homeserver answering /sync and /send; points ``client`` at it."""
+
+    async def on_sync(request):
+        return web.json_response(sync)
+
+    async def on_send(request):
+        status, payload = send
+        return web.json_response(payload, status=status)
+
+    app = web.Application()
+    app.router.add_get("/_matrix/client/{v}/sync", on_sync)
+    app.router.add_put("/_matrix/client/{v}/rooms/{room}/send/{etype}/{txn}", on_send)
+    async with TestServer(app, host="127.0.0.1") as server:
+        client.homeserver = str(server.make_url("")).rstrip("/")
+        yield
+
+
 def sync_once(client, events):
     async def run():
-        with aioresponses() as m:
-            m.get(SYNC_URL, payload=sync_body(events), status=200)
+        async with fake_homeserver(client, sync=sync_body(events)):
             await client.sync(timeout=0, since=None)
         await client.close()
 
@@ -236,8 +252,7 @@ def test_outbound_send_puts_the_message_and_publishes_sent(bus):
     client = build_client(ch)
 
     async def run():
-        with aioresponses() as m:
-            m.put(SEND_URL, payload={"event_id": "$2"}, status=200)
+        async with fake_homeserver(client):
             ok = await ch._send_async(client, "!room:example.org", "out")
         await client.close()
         return ok
@@ -255,8 +270,7 @@ def test_outbound_send_failure_does_not_publish(bus):
     client = build_client(ch)
 
     async def run():
-        with aioresponses() as m:
-            m.put(SEND_URL, status=403, payload={"errcode": "M_FORBIDDEN", "error": "no"})
+        async with fake_homeserver(client, send=(403, {"errcode": "M_FORBIDDEN", "error": "no"})):
             ok = await ch._send_async(client, "!room:example.org", "out")
         await client.close()
         return ok

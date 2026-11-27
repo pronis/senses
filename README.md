@@ -107,7 +107,7 @@ Unlike `senses`, this channel is a real two-way client: `connect()` logs in with
 | `MATRIX_ACCESS_TOKEN` | the bot account's own token              | required |
 | `MATRIX_DEVICE_ID`    | default `hai-senses-matrix`              |          |
 
-Needs the engine (`ChannelRegistry`, `security.trust`), so it lives behind the `matrix` extra along with `matrix-nio`. Tests (`tests/test_matrix_channel.py`) drive a real `nio.AsyncClient` against `aioresponses`-mocked HTTP — no real homeserver, no real credentials. `hai-texting/docs/compose.yaml` (the Matrix hub moved to `hai-texting`, D.73) is the reference stack this channel talks to: a Tuwunel homeserver plus mautrix-whatsapp/mautrix-signal bridges, every credential a placeholder — generating each bridge's registration and pairing a real login are the owner's step, not something a task should script.
+Needs the engine (`ChannelRegistry`, `security.trust`), so it lives behind the `matrix` extra along with `matrix-nio`. Tests (`tests/test_matrix_channel.py`) drive a real `nio.AsyncClient` against a loopback `aiohttp.web` fake homeserver — no real homeserver, no real credentials. `hai-texting/docs/compose.yaml` (the Matrix hub moved to `hai-texting`, D.73) is the reference stack this channel talks to: a Tuwunel homeserver plus mautrix-whatsapp/mautrix-signal bridges, every credential a placeholder — generating each bridge's registration and pairing a real login are the owner's step, not something a task should script.
 
 ## The desktop senses addon (`addons/sources`)
 

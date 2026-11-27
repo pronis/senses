@@ -22,12 +22,6 @@ matrix = [
 dev = [
     "pytest>=8",
     "ruff>=0.6",
-    "aioresponses>=0.7",
-    # aioresponses 0.7.x mocks aiohttp.ClientResponse.__init__ by its pre-3.11
-    # signature; aiohttp>=3.11 breaks that mock (TypeError: missing
-    # 'stream_writer'). Pinned for the test env only — matrix-nio itself has
-    # no aiohttp version floor beyond what aiohttp-socks needs (>=3.10).
-    "aiohttp>=3.10,<3.11",
 ]
 
 [tool.uv.sources]
