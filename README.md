@@ -1,12 +1,12 @@
 # hai-senses
 
-HAI OS senses: the ingest daemon (`:18702`, EXTERNAL taint stamped at the door), adapters (D-Bus notifications, ActivityWatch, file watch), the real Matrix channel, and the bridge draining it all onto the OpenJarvis channel bus with the triage score table. Contract: Spec 2 in the vault's `HAI OS Fabric Specs.md`.
+Pronis senses: the ingest daemon (`:18702`, EXTERNAL taint stamped at the door), adapters (D-Bus notifications, ActivityWatch, file watch), the real Matrix channel, and the bridge draining it all onto the OpenJarvis channel bus with the triage score table. Contract: Spec 2 in the vault's `HAI OS Fabric Specs.md`.
 
-Part of HAI OS — OpenJarvis (fork: EvolveJarvis) is the core; this is a sidecar. Build-week rules: `hai-os/RULES.md`.
+Part of Pronis — OpenJarvis (fork: EvolveJarvis) is the core; this is a sidecar. Build-week rules: `hai-os/RULES.md`.
 
 ## The ingest door (`:18702`)
 
-One authenticated endpoint. Every payload that enters HAI OS through a sense enters here, and enters `EXTERNAL`.
+One authenticated endpoint. Every payload that enters Pronis through a sense enters here, and enters `EXTERNAL`.
 
 ```
 POST /v1/senses/event          X-HAI-Token: <shared local token>
