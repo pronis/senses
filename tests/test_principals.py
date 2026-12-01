@@ -70,6 +70,7 @@ def test_the_presented_token_names_its_principal():
     assert principal({"x-hai-token": "n"}, tokens) == SENSES
     assert principal({"authorization": "Bearer g"}, tokens) == GATEWAY
     assert principal({"x-hai-token": "nope"}, tokens) is None
+    assert principal({"x-pronis-token": "n"}, tokens) == SENSES
 
 
 def test_the_door_admits_every_known_principal_and_refuses_an_unknown_token(queue_path):
