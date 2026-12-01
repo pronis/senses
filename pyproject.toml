@@ -1,6 +1,7 @@
 [project]
 name = "hai-senses"
 version = "0.1.0"
+license = "Apache-2.0"
 description = "HAI OS senses ingest: the tainted-at-the-door push endpoint on :18702 and its durable queue"
 # Upper bound comes from OpenJarvis (the `bridge` extra), which caps at <3.14.
 requires-python = ">=3.11,<3.14"
