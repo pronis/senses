@@ -44,9 +44,6 @@ Not yet importable from the gateway venv. The decided fix is a `PYTHONPATH` drop
 | `src/hai_senses/auth.py` | shared-local-token check (Spec 2 rule 5) |
 | `src/hai_senses/config.py` | environment plus the one shared secret file |
 | `src/hai_senses/plugin.py` | the module name the plugin loader imports |
-| `adapters/activitywatch.py` | polls the local ActivityWatch REST API, pushes afk/window events |
-| `adapters/dbus_notify.py` | watches session-bus `Notify` calls, never answers them |
-| `adapters/watchdog.py` | polls configurable paths for file changes, debounced |
 | `adapters/dream_gate.py` | the AFK gate for the background dream tick |
 | `matrix/channel.py`, `matrix/plugin.py` | the real Matrix channel, held out of `modules` |
 

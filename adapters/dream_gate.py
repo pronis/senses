@@ -9,9 +9,44 @@ it returns `None`, which a caller must treat as "do not run the dream tick".
 
 from __future__ import annotations
 
-from adapters.activitywatch import AWConnectionError, discover_buckets, fetch_events
+import json
+import socket
+import urllib.error
+import urllib.request
 
 DEFAULT_AFK_MINUTES = 10.0
+REQUEST_TIMEOUT_S = 5.0
+
+
+class AWConnectionError(RuntimeError):
+    """The AW REST API could not be reached or answered incoherently."""
+
+
+def _get_json(url: str):
+    # Read here on purpose: the core gate must not import the Desktop senses addon's adapter,
+    # which is a separate, optional (and proprietary) repo that may not be on the box.
+    request = urllib.request.Request(url, headers={"accept": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_S) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+        raise AWConnectionError(f"{url}: {exc}") from exc
+
+
+def _afk_bucket(aw_url: str) -> str | None:
+    """This box's afkstatus bucket; buckets aw-sync imported carry another box's hostname."""
+    buckets = _get_json(f"{aw_url.rstrip('/')}/api/0/buckets/")
+    if not isinstance(buckets, dict):
+        raise AWConnectionError(f"{aw_url}: bucket listing was not an object")
+    here = socket.gethostname()
+    return next(
+        (
+            bucket_id
+            for bucket_id, info in buckets.items()
+            if (info or {}).get("hostname") == here and (info or {}).get("type") == "afkstatus"
+        ),
+        None,
+    )
 
 
 def away_for_at_least(aw_url: str, minutes: float = DEFAULT_AFK_MINUTES) -> bool | None:
@@ -20,10 +55,12 @@ def away_for_at_least(aw_url: str, minutes: float = DEFAULT_AFK_MINUTES) -> bool
     say (unreachable, no afk bucket yet, or the bucket is still empty).
     """
     try:
-        bucket_id = discover_buckets(aw_url).get("afk")
+        bucket_id = _afk_bucket(aw_url)
         if bucket_id is None:
             return None
-        events = fetch_events(aw_url, bucket_id)
+        events = _get_json(f"{aw_url.rstrip('/')}/api/0/buckets/{bucket_id}/events")
+        if not isinstance(events, list):
+            return None
     except AWConnectionError:
         return None
     if not events:

@@ -15,15 +15,17 @@ temperature is not read: nvidia-smi wakes the card, sysfs `runtime_status` does 
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import time
+import urllib.error
+import urllib.request
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from adapters.activitywatch import _post_event
 from hai_senses import context_files
 
 SOURCE = "machine"
@@ -38,7 +40,29 @@ URGENCY = {
     "cpu_cooled": 0.2, "memory_ok": 0.2, "gpu_awake": 0.2, "gpu_asleep": 0.2,
 }
 
+REQUEST_TIMEOUT_S = 5.0
+
 log = logging.getLogger("adapters.machine")
+
+
+def _post_event(
+    ingest_url: str, token: str, kind: str, payload: dict[str, Any], urgency: float, source: str
+) -> None:
+    # Its own copy: this adapter is core and must not import the optional Desktop senses addon.
+    body = json.dumps(
+        {"source": source, "kind": kind, "payload": payload, "urgency": urgency}
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        f"{ingest_url.rstrip('/')}/v1/senses/event",
+        data=body,
+        method="POST",
+        headers={"content-type": "application/json", "X-HAI-Token": token},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT_S) as resp:
+            resp.read()
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        log.warning("ingest door unreachable, dropping %s event: %s", kind, exc)
 
 
 @dataclass(frozen=True)

@@ -32,9 +32,7 @@ Run it with `uv run hai-senses`; the gate is `./.conductor-check`.
 
 ## Adapters (`adapters/`)
 
-`adapters/activitywatch.py` polls the local AW REST API (`:5600`) — the `afkstatus` bucket for AFK state changes, `currentwindow` for window activity — and pushes each new event through the door as `source: "activitywatch"`. It never estimates or fabricates: a poll that can't reach AW pushes one `degraded` event (edge-triggered, not once per poll) instead of guessing the gap, and resumes normal polling the moment AW answers again. Run it with `python -m adapters.activitywatch` (reads the same `HAI_TOKEN_FILE` / `HAI_SENSES_HOST` / `HAI_SENSES_PORT` as the door).
-
-`adapters/watchdog.py` polls file mtimes under configurable roots (`HAI_WATCHDOG_PATHS`, `:`-separated; default the vault and `~/Downloads` — a tree under version control is git's job, not the sweep's) and reports a create/modify/delete only once the change has held unchanged across two consecutive polls, so a file mid-write never emits more than one event. Hidden directories and dotfiles (`.git`, `.obsidian`, a plugin's own `.smart-env/event_logs/`) are never descended into or reported. The payload is the path and its mtime, never the contents. Run it with `python -m adapters.watchdog`.
+The ActivityWatch, watchdog and D-Bus notification adapters live in the `hai-senses-sources` addon repo; what stays here is the machine-vitals adapter and the dream gate.
 
 `adapters/machine.py` reads the box's vitals every 5 s from sysfs and `/proc`, the same readings polybar shows: CPU package temperature, CPU and RAM use, battery level and state, mains or battery, power draw (the battery gauge when draining, the psys RAPL counter on mains) and whether the NVIDIA card is awake. Every poll overwrites the `machine` context file; an event goes through the door only on an edge, as `source: "machine"`:
 
@@ -81,8 +79,6 @@ Both paths sit a `ChangeGate` (`hai_senses.change_gate`) in front of the score t
 
 The bridge needs the engine, so it lives behind the `bridge` extra pointing at the EvolveJarvis worktree beside this repo (`../.wt/evolve`); the door and most adapters stay stdlib-only — `dbus_notify` is the one exception, needing `jeepney` for D-Bus.
 
-`adapters/dbus_notify.py` watches the session bus for `org.freedesktop.Notifications.Notify` calls via `BecomeMonitor` — a read-only monitor, never the notification server itself — and forwards each toast to the door with an urgency lifted from the notification's own `urgency` hint (0/1/2 → 0.2/0.5/1.0). Run with `uv run python adapters/dbus_notify.py`.
-
 A notification from a desktop messenger app (Signal, Slack, Element and so on) keeps its app name, but its summary becomes "New message" and its body is emptied, both in the event sent to the door and in `system.json`, so chat text never reaches the engine or a cloud model. The app list is the comma-separated `HAI_SENSES_MESSENGER_APPS` (matched case-insensitively); unset, it covers the common Linux chat clients, and setting it replaces that list entirely.
 
 ## The real Matrix channel (`matrix/`)
@@ -109,9 +105,9 @@ Unlike `senses`, this channel is a real two-way client: `connect()` logs in with
 
 Needs the engine (`ChannelRegistry`, `security.trust`), so it lives behind the `matrix` extra along with `matrix-nio`. Tests (`tests/test_matrix_channel.py`) drive a real `nio.AsyncClient` against a loopback `aiohttp.web` fake homeserver — no real homeserver, no real credentials. `hai-texting/docs/compose.yaml` (the Matrix hub moved to `hai-texting`, D.73) is the reference stack this channel talks to: a Tuwunel homeserver plus mautrix-whatsapp/mautrix-signal bridges, every credential a placeholder — generating each bridge's registration and pairing a real login are the owner's step, not something a task should script.
 
-## The desktop senses addon (`addons/sources`)
+## The desktop senses addon (`hai-senses-sources`)
 
-The ActivityWatch poller, the file watchdog and the D-Bus notification monitor are the `senses-sources` addon: a `hai-addon.toml` with their three systemd units, off in a fresh install and kept on for every box that ran them before. The machine-vitals adapter stays core, because the status panel reads its `machine` context file.
+The ActivityWatch poller, the file watchdog and the D-Bus notification monitor are the `senses-sources` addon, a repo of its own (`hai-senses-sources`, proprietary, off in a fresh install and kept on for every box that ran them before). Its three units run this repo's interpreter with that checkout as the working directory. The machine-vitals adapter stays core, because the status panel reads its `machine` context file.
 
 ## Background slot gates (`adapters/dream_gate.*`)
 
