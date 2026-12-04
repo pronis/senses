@@ -6,9 +6,9 @@ import time
 import pytest
 from conftest import event_body
 
-from hai_senses.channel import CHANNEL_ID, SensesChannel, attach_triage
-from hai_senses.event import SenseEvent
-from hai_senses.triage import (
+from pronis_senses.channel import CHANNEL_ID, SensesChannel, attach_triage
+from pronis_senses.event import SenseEvent
+from pronis_senses.triage import (
     ACKNOWLEDGE,
     DEFAULT_PER_SOURCE,
     DEFAULT_THRESHOLDS,
@@ -97,7 +97,7 @@ def test_importing_the_plugin_module_registers_the_channel_upstream():
     from openjarvis.core.registry import ChannelRegistry
     from openjarvis.system.plugins import load_plugins
 
-    assert load_plugins(["hai_senses.plugin"]) == []
+    assert load_plugins(["pronis_senses.plugin"]) == []
     assert ChannelRegistry.contains(CHANNEL_ID)
     assert ChannelRegistry.get(CHANNEL_ID) is SensesChannel
 
@@ -346,7 +346,7 @@ def test_the_change_gate_suppresses_a_repeated_no_change_reading(channel, queue,
 
 
 def test_a_rate_spike_reaches_triage_carrying_a_spike_marker(queue, bus):
-    from hai_senses.change_gate import ChangeGate, SourcePolicy
+    from pronis_senses.change_gate import ChangeGate, SourcePolicy
 
     gate = ChangeGate(
         policies={"dbus-notify": SourcePolicy(spike_threshold=2, spike_window_s=60.0)}

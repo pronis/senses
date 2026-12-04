@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from hai_senses.auth import GATEWAY
+from pronis_senses.auth import GATEWAY
 
 DEFAULT_PORT = 18702
 DEFAULT_TOKEN_FILE = "~/.config/hai/token"

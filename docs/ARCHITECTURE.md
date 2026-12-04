@@ -14,7 +14,7 @@ Callers do their own work: a source polls itself and POSTs. The door never reach
 
 ## How it enters OpenJarvis
 
-`[plugins] modules = ["hai_senses.plugin"]` plus `[channel] enabled = true, default_channel = "senses"` — registering `ChannelRegistry` key `senses`.
+`[plugins] modules = ["pronis_senses.plugin"]` plus `[channel] enabled = true, default_channel = "senses"` — registering `ChannelRegistry` key `senses`.
 
 Not yet importable from the gateway venv. The decided fix is a `PYTHONPATH` drop-in naming `hai-senses/src`, never installing the sidecar into that venv. `matrix.plugin` stays out of `modules` for the same reason: it lives outside `src/`.
 
@@ -34,16 +34,16 @@ Not yet importable from the gateway venv. The decided fix is a `PYTHONPATH` drop
 
 | path | what it is |
 | --- | --- |
-| `src/hai_senses/ingest.py` | the door on `:18702` — one authenticated POST, tainted, queued |
-| `src/hai_senses/event.py` | the wire shape of a sense event, and the taint stamped at the door |
-| `src/hai_senses/queue.py` | the durable local queue (Spec 2 rule 2) |
-| `src/hai_senses/channel.py` | the `senses` channel: the queue drained onto the OpenJarvis bus |
-| `src/hai_senses/triage.py` | the triage score table (PRD R9) — one band per event, one sentence saying why |
-| `src/hai_senses/change_gate.py` | per-source change detection, the zero-token filter |
-| `src/hai_senses/context_files.py` | the runtime-context contract |
-| `src/hai_senses/auth.py` | shared-local-token check (Spec 2 rule 5) |
-| `src/hai_senses/config.py` | environment plus the one shared secret file |
-| `src/hai_senses/plugin.py` | the module name the plugin loader imports |
+| `src/pronis_senses/ingest.py` | the door on `:18702` — one authenticated POST, tainted, queued |
+| `src/pronis_senses/event.py` | the wire shape of a sense event, and the taint stamped at the door |
+| `src/pronis_senses/queue.py` | the durable local queue (Spec 2 rule 2) |
+| `src/pronis_senses/channel.py` | the `senses` channel: the queue drained onto the OpenJarvis bus |
+| `src/pronis_senses/triage.py` | the triage score table (PRD R9) — one band per event, one sentence saying why |
+| `src/pronis_senses/change_gate.py` | per-source change detection, the zero-token filter |
+| `src/pronis_senses/context_files.py` | the runtime-context contract |
+| `src/pronis_senses/auth.py` | shared-local-token check (Spec 2 rule 5) |
+| `src/pronis_senses/config.py` | environment plus the one shared secret file |
+| `src/pronis_senses/plugin.py` | the module name the plugin loader imports |
 | `adapters/dream_gate.py` | the AFK gate for the background dream tick |
 | `matrix/channel.py`, `matrix/plugin.py` | the real Matrix channel, held out of `modules` |
 

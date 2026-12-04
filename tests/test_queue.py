@@ -4,8 +4,8 @@ import threading
 
 from conftest import event_body
 
-from hai_senses.event import SenseEvent
-from hai_senses.queue import SenseQueue
+from pronis_senses.event import SenseEvent
+from pronis_senses.queue import SenseQueue
 
 
 def make(**over) -> SenseEvent:

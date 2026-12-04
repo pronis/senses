@@ -1,7 +1,7 @@
 import pytest
 
-from hai_senses.config import Config
-from hai_senses.queue import SenseQueue
+from pronis_senses.config import Config
+from pronis_senses.queue import SenseQueue
 
 TOKEN = "shared-local-token"
 

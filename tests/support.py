@@ -13,9 +13,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from conftest import TOKEN
 
-from hai_senses.config import Config
-from hai_senses.ingest import IngestServer
-from hai_senses.queue import SenseQueue
+from pronis_senses.config import Config
+from pronis_senses.ingest import IngestServer
+from pronis_senses.queue import SenseQueue
 
 AFK_BUCKET = "aw-watcher-afk_host"
 WINDOW_BUCKET = "aw-watcher-window_host"

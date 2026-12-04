@@ -2,7 +2,7 @@
 
 import pytest
 
-from hai_senses.triage import (
+from pronis_senses.triage import (
     ACKNOWLEDGE,
     DEFAULT_THRESHOLDS,
     DROP,
