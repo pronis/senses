@@ -1,5 +1,5 @@
 [project]
-name = "pronis-senses"
+name = "senses"
 version = "0.1.0"
 license = "Apache-2.0"
 description = "Pronis senses ingest: the tainted-at-the-door push endpoint on :18702 and its durable queue"
@@ -32,15 +32,15 @@ dev = [
 openjarvis = { path = "../EvolveJarvis" }
 
 [project.scripts]
-hai-senses = "pronis_senses.__main__:main"
-pronis-senses = "pronis_senses.__main__:main"
+hai-senses = "senses.__main__:main"
+pronis-senses = "senses.__main__:main"
 
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/pronis_senses", "src/hai_senses"]
+packages = ["src/senses", "src/hai_senses"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

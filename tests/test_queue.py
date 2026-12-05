@@ -4,8 +4,8 @@ import threading
 
 from conftest import event_body
 
-from pronis_senses.event import SenseEvent
-from pronis_senses.queue import SenseQueue
+from senses.event import SenseEvent
+from senses.queue import SenseQueue
 
 
 def make(**over) -> SenseEvent:

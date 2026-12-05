@@ -2,7 +2,7 @@
 
 import pytest
 
-from pronis_senses.triage import (
+from senses.triage import (
     ACKNOWLEDGE,
     DEFAULT_THRESHOLDS,
     DROP,

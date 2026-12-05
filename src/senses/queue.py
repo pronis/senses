@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from pronis_senses.event import SenseEvent
+from senses.event import SenseEvent
 
 DEDUP_WINDOW_S = 60.0
 DEFAULT_LEASE_S = 30.0

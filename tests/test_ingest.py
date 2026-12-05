@@ -9,9 +9,9 @@ from contextlib import contextmanager
 import pytest
 from conftest import TOKEN, event_body
 
-from pronis_senses.config import Config, ConfigError, read_token
-from pronis_senses.ingest import ENDPOINT, IngestServer
-from pronis_senses.queue import SenseQueue
+from senses.config import Config, ConfigError, read_token
+from senses.ingest import ENDPOINT, IngestServer
+from senses.queue import SenseQueue
 
 
 @contextmanager

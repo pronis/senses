@@ -1,4 +1,4 @@
-"""`hai_senses` still imports, as an alias of `pronis_senses` (rename plan R2)."""
+"""`hai_senses` still imports, as an alias of `senses` (rename plan R2)."""
 
 import subprocess
 import sys
@@ -8,10 +8,10 @@ import warnings
 from unittest import mock
 warnings.simplefilter("error")
 import hai_senses.queue as old
-import pronis_senses.queue as new
-assert old is new and new.__spec__.name == "pronis_senses.queue", new.__spec__
-import hai_senses, pronis_senses
-assert hai_senses is pronis_senses
+import senses.queue as new
+assert old is new and new.__spec__.name == "senses.queue", new.__spec__
+import hai_senses, senses
+assert hai_senses is senses
 with mock.patch("hai_senses.queue.SenseQueue", "patched"):
     assert new.SenseQueue == "patched"
 print("ok")
@@ -40,6 +40,6 @@ def test_python_m_old_name_runs_the_new_main(tmp_path):
         "HAI_TOKEN_DIR": str(tmp_path / "nodir"),
     }
     old = run("-m", "hai_senses", env=env)
-    new = run("-m", "pronis_senses", env=env)
+    new = run("-m", "senses", env=env)
     assert old.returncode == new.returncode == 2
     assert old.stderr == new.stderr and "hai-senses:" in new.stderr

@@ -27,10 +27,10 @@ from openjarvis.channels._stubs import (
 from openjarvis.core.events import EventType
 from openjarvis.core.registry import ChannelRegistry
 
-from pronis_senses.change_gate import ChangeGate
-from pronis_senses.config import DEFAULT_QUEUE
-from pronis_senses.queue import QueuedEvent, SenseQueue
-from pronis_senses.triage import ESCALATE, REACT, SenseEventType, TriageDecision, TriageTable
+from senses.change_gate import ChangeGate
+from senses.config import DEFAULT_QUEUE
+from senses.queue import QueuedEvent, SenseQueue
+from senses.triage import ESCALATE, REACT, SenseEventType, TriageDecision, TriageTable
 
 CHANNEL_ID = "senses"
 DEFAULT_DRAIN_LIMIT = 32

@@ -1,7 +1,7 @@
 import pytest
 
-from pronis_senses.config import Config
-from pronis_senses.queue import SenseQueue
+from senses.config import Config
+from senses.queue import SenseQueue
 
 TOKEN = "shared-local-token"
 

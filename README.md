@@ -48,11 +48,11 @@ Every urgency sits under the react band, so a machine event is shown in the cock
 
 ## The channel bridge and triage (`bridge` extra)
 
-`pronis_senses.channel` registers a `senses` channel in OpenJarvis's `ChannelRegistry` from this side — the engine gains it with no edit to its own tree. Point the engine at it:
+`senses.channel` registers a `senses` channel in OpenJarvis's `ChannelRegistry` from this side — the engine gains it with no edit to its own tree. Point the engine at it:
 
 ```toml
 [plugins]
-modules = ["pronis_senses.plugin"]
+modules = ["senses.plugin"]
 ```
 
 `connect()` starts a daemon thread that drains the queue on its own, the way upstream expects a channel to behave once connected; `disconnect()` stops and joins it. `SensesChannel.drain()` leases a batch off the C1 queue, publishes each event on the event bus as `CHANNEL_MESSAGE_RECEIVED`, hands the channel handlers only what triage says to act on, then acks only the ones whose handlers all succeeded — so a crash mid-batch, or a handler that raises, replays instead of losing. A handler that raises on every attempt is not retried forever: after three failed deliveries the event is acked anyway and the drop is logged with its id. Once a minute, and on the first pass after a start, the drain loop purges acked rows older than the dedup window, so a notification's text is not kept once it has been delivered. The taint the door stamped rides in `metadata["taint"]`; `trust` stays empty, because `sender` on a sense event is EXTERNAL content and never a tier. The channel is read-only: `send()` refuses.
@@ -75,7 +75,7 @@ dbus-notify, so it is dropped.
 
 Per-source overrides sit on top (`TriageTable.per_source`): ambient telemetry — `activitywatch`, `watchdog` — needs a higher bar to act on and gets an `escalate` threshold above 1.0, which no score can reach, so a sense cannot escalate itself by claiming `urgency: 1.0`.
 
-Both paths sit a `ChangeGate` (`pronis_senses.change_gate`) in front of the score table — nanoclaw's zero-token principle applied to the live stream: a no-change tick from a source with a configured `SourcePolicy` (payload fields to ignore, an interval to dedup across — longer than the queue's own 60s window — a rate window and threshold) is answered in plain code and never reaches `table.decide`, so nothing downstream of triage wakes for it. A rate spike is never suppressed; it still reaches triage, carrying `spike: true` on the decision instead. A source with no policy configured is never throttled — only `activitywatch` and `watchdog` get one by default, same sources the triage table already treats as ambient.
+Both paths sit a `ChangeGate` (`senses.change_gate`) in front of the score table — nanoclaw's zero-token principle applied to the live stream: a no-change tick from a source with a configured `SourcePolicy` (payload fields to ignore, an interval to dedup across — longer than the queue's own 60s window — a rate window and threshold) is answered in plain code and never reaches `table.decide`, so nothing downstream of triage wakes for it. A rate spike is never suppressed; it still reaches triage, carrying `spike: true` on the decision instead. A source with no policy configured is never throttled — only `activitywatch` and `watchdog` get one by default, same sources the triage table already treats as ambient.
 
 The bridge needs the engine, so it lives behind the `bridge` extra pointing at the EvolveJarvis worktree beside this repo (`../.wt/evolve`); the door and most adapters stay stdlib-only — `dbus_notify` is the one exception, needing `jeepney` for D-Bus.
 
@@ -83,11 +83,11 @@ A notification from a desktop messenger app (Signal, Slack, Element and so on) k
 
 ## The real Matrix channel (`matrix/`)
 
-`matrix.channel.MatrixNioChannel` registers a `matrix-nio` channel in OpenJarvis's `ChannelRegistry` from this side, the same zero-upstream-edit pattern C5 (`pronis_senses.channel.SensesChannel`) uses for `senses`:
+`matrix.channel.MatrixNioChannel` registers a `matrix-nio` channel in OpenJarvis's `ChannelRegistry` from this side, the same zero-upstream-edit pattern C5 (`senses.channel.SensesChannel`) uses for `senses`:
 
 ```toml
 [plugins]
-modules = ["pronis_senses.plugin", "matrix.plugin"]
+modules = ["senses.plugin", "matrix.plugin"]
 ```
 
 It registers under `matrix-nio`, not `matrix` — upstream's own `channels` package already auto-imports a send-only `matrix` stub (httpx, no sync loop, no inbound messages) the moment anything imports `openjarvis.channels`, and `ChannelRegistry.register` raises on a duplicate key. A distinct id is how this coexists with that stub instead of breaking the import for every channel.
@@ -115,7 +115,7 @@ Two cheap, independent checks a scheduler runs before paying for a dream-tick ag
 
 `adapters/dream_gate.sh` costs a `stat()` and nothing else: it compares the senses queue db's mtime+size against a marker file from the last tick and answers `{"wakeAgent": false, ...}` the instant nothing has arrived since, before any network call is even considered. Run it first; only call the AFK check below once it answers `true`. Configurable via `HAI_SENSES_QUEUE` and `HAI_DREAM_GATE_MARKER` (defaults under `~/.local/state/hai-senses/`).
 
-## Runtime-context contract (`pronis_senses.context_files`)
+## Runtime-context contract (`senses.context_files`)
 
 Alongside the queue, C2/C3/C4 each maintain a small current-state file under one directory (`~/.local/state/hai-senses/context/`, `HAI_CONTEXT_DIR`), so R4's dispatch briefing reads one ordered set of files instead of querying every sense:
 

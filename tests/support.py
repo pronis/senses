@@ -13,9 +13,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from conftest import TOKEN
 
-from pronis_senses.config import Config
-from pronis_senses.ingest import IngestServer
-from pronis_senses.queue import SenseQueue
+from senses.config import Config
+from senses.ingest import IngestServer
+from senses.queue import SenseQueue
 
 AFK_BUCKET = "aw-watcher-afk_host"
 WINDOW_BUCKET = "aw-watcher-window_host"

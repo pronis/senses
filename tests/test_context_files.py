@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from pronis_senses import context_files
+from senses import context_files
 
 
 def _env(tmp_path):

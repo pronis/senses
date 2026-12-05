@@ -4,7 +4,7 @@ Importing it registers the ``matrix-nio`` channel in ``ChannelRegistry``. Add
 it to the engine's config as::
 
     [plugins]
-    modules = ["pronis_senses.plugin", "matrix.plugin"]
+    modules = ["senses.plugin", "matrix.plugin"]
 """
 
 from __future__ import annotations

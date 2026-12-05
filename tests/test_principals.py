@@ -8,8 +8,8 @@ import pytest
 from conftest import TOKEN, event_body
 from test_ingest import post, running
 
-from pronis_senses.auth import GATEWAY, SENSES, principal
-from pronis_senses.config import Config, ConfigError, read_tokens, token_for
+from senses.auth import GATEWAY, SENSES, principal
+from senses.config import Config, ConfigError, read_tokens, token_for
 
 SENSES_TOKEN = "senses-only-secret"
 

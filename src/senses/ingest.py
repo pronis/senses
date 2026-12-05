@@ -11,10 +11,10 @@ import logging
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-from pronis_senses.auth import principal
-from pronis_senses.config import MAX_BODY_BYTES, Config
-from pronis_senses.event import InvalidEvent, SenseEvent
-from pronis_senses.queue import SenseQueue
+from senses.auth import principal
+from senses.config import MAX_BODY_BYTES, Config
+from senses.event import InvalidEvent, SenseEvent
+from senses.queue import SenseQueue
 
 ENDPOINT = "/v1/senses/event"
 HEALTH = "/healthz"

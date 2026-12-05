@@ -1278,38 +1278,6 @@ wheels = [
 ]
 
 [[package]]
-name = "pronis-senses"
-version = "0.1.0"
-source = { editable = "." }
-dependencies = [
-    { name = "jeepney" },
-]
-
-[package.optional-dependencies]
-bridge = [
-    { name = "openjarvis" },
-]
-dev = [
-    { name = "pytest" },
-    { name = "ruff" },
-]
-matrix = [
-    { name = "matrix-nio" },
-    { name = "openjarvis" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "jeepney", specifier = ">=0.9.0" },
-    { name = "matrix-nio", marker = "extra == 'matrix'", specifier = ">=0.24" },
-    { name = "openjarvis", marker = "extra == 'bridge'", directory = "../EvolveJarvis" },
-    { name = "openjarvis", marker = "extra == 'matrix'", directory = "../EvolveJarvis" },
-    { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
-    { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.6" },
-]
-provides-extras = ["bridge", "matrix", "dev"]
-
-[[package]]
 name = "propcache"
 version = "0.5.2"
 source = { registry = "https://pypi.org/simple" }
@@ -1780,6 +1748,38 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/5b/42/ee8e68a207b9127fcde6c3d7e197def432f346cb1af159e1fa14ca0d1cdc/ruff-0.16.5-py3-none-win_amd64.whl", hash = "sha256:ddc6385fb2137f616357ca03d6c74f4be987f80fed4008566b754f6032b8546f", size = 10516714, upload-time = "2026-08-27T16:34:13.963Z" },
     { url = "https://files.pythonhosted.org/packages/73/e3/7df5a396e445b9ba49ce9a9437439a4d80042c61c0ade199abf8d16de1ac/ruff-0.16.5-py3-none-win_arm64.whl", hash = "sha256:a64abe90968719b851bb7cedffaa8753fbdbdadab483089682db623f3edc587e", size = 10391564, upload-time = "2026-08-27T16:34:16.064Z" },
 ]
+
+[[package]]
+name = "senses"
+version = "0.1.0"
+source = { editable = "." }
+dependencies = [
+    { name = "jeepney" },
+]
+
+[package.optional-dependencies]
+bridge = [
+    { name = "openjarvis" },
+]
+dev = [
+    { name = "pytest" },
+    { name = "ruff" },
+]
+matrix = [
+    { name = "matrix-nio" },
+    { name = "openjarvis" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "jeepney", specifier = ">=0.9.0" },
+    { name = "matrix-nio", marker = "extra == 'matrix'", specifier = ">=0.24" },
+    { name = "openjarvis", marker = "extra == 'bridge'", directory = "../EvolveJarvis" },
+    { name = "openjarvis", marker = "extra == 'matrix'", directory = "../EvolveJarvis" },
+    { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
+    { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.6" },
+]
+provides-extras = ["bridge", "matrix", "dev"]
 
 [[package]]
 name = "six"
