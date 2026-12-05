@@ -2,6 +2,7 @@
 
 import subprocess
 import sys
+from pathlib import Path
 
 CHECKS = """
 import warnings
@@ -43,3 +44,12 @@ def test_python_m_old_name_runs_the_new_main(tmp_path):
     new = run("-m", "senses", env=env)
     assert old.returncode == new.returncode == 2
     assert old.stderr == new.stderr and "hai-senses:" in new.stderr
+
+
+def test_plain_name_is_this_repos_package():
+    # Not a namespace package or a same-named folder on sys.path (the composition root has one).
+    done = run("-c", "import senses; print(senses.__file__)")
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() != "None"
+    src = Path(__file__).resolve().parents[1] / "src"
+    assert Path(done.stdout.strip()).resolve().parent == (src / "senses").resolve()
