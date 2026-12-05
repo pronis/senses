@@ -5,8 +5,8 @@ from __future__ import annotations
 import logging
 import sys
 
-from hai_senses.config import ConfigError
-from hai_senses.ingest import serve
+from senses.config import ConfigError
+from senses.ingest import serve
 
 
 def main() -> int:
