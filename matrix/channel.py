@@ -2,7 +2,7 @@
 
 Registered in upstream's ``ChannelRegistry`` from here, so the engine gains a
 Matrix channel with zero edits to its tree — same pattern C5
-(``hai_senses.channel.SensesChannel``) already uses for the ``senses``
+(``senses.channel.SensesChannel``) already uses for the ``senses``
 channel: a plain ``@ChannelRegistry.register`` decorator, imported by name
 from ``[plugins] modules``.
 

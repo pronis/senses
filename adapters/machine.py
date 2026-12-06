@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from hai_senses import context_files
+from senses import context_files
 
 SOURCE = "machine"
 DEFAULT_POLL_S = 5.0
@@ -228,8 +228,8 @@ def poll_once(
 
 
 def run(poll_s: float = DEFAULT_POLL_S) -> None:
-    from hai_senses.auth import SENSES
-    from hai_senses.config import Config, token_for
+    from senses.auth import SENSES
+    from senses.config import Config, token_for
 
     config = Config.from_env()
     ingest_url = f"http://{config.host}:{config.port}"

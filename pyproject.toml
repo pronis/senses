@@ -1,8 +1,8 @@
 [project]
-name = "hai-senses"
+name = "senses"
 version = "0.1.0"
 license = "Apache-2.0"
-description = "HAI OS senses ingest: the tainted-at-the-door push endpoint on :18702 and its durable queue"
+description = "Pronis senses ingest: the tainted-at-the-door push endpoint on :18702 and its durable queue"
 # Upper bound comes from OpenJarvis (the `bridge` extra), which caps at <3.14.
 requires-python = ">=3.11,<3.14"
 dependencies = [
@@ -32,14 +32,15 @@ dev = [
 openjarvis = { path = "../EvolveJarvis" }
 
 [project.scripts]
-hai-senses = "hai_senses.__main__:main"
+hai-senses = "senses.__main__:main"
+pronis-senses = "senses.__main__:main"
 
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/hai_senses"]
+packages = ["src/senses", "src/hai_senses"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
@@ -49,3 +50,7 @@ line-length = 100
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
+
+[tool.ruff.lint.per-file-ignores]
+# The alias shim is copied verbatim across the sidecars.
+"src/hai_senses/__init__.py" = ["E501"]

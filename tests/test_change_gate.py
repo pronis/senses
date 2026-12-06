@@ -1,6 +1,6 @@
 """The change gate: per-source no-change suppression and spike detection."""
 
-from hai_senses.change_gate import ChangeGate, SourcePolicy
+from senses.change_gate import ChangeGate, SourcePolicy
 
 
 def test_the_first_sighting_of_a_source_always_forwards():
