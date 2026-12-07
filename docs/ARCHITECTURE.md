@@ -24,10 +24,10 @@ Not yet importable from the gateway venv. The decided fix is a `PYTHONPATH` drop
 | --- | --- | --- |
 | ingest door | in | one authenticated POST; the event shape is `event.py`, and the taint is stamped here, not by the sender. A fake source only needs the token and that shape. |
 | durable queue | out | `queue.py` — Spec 2 rule 2. Survives a restart; the channel drains it, the door never blocks on it. |
-| `ChannelRegistry` | out | `channel.py` under key `senses`; register+create asserted by `hai-os/machine/contracts/`. |
+| `ChannelRegistry` | out | `channel.py` under key `senses`; register+create asserted by `pronis/machine/contracts/`. |
 | adapters | in | each polls its own source and POSTs through the door. `change_gate.py` is the daemon's zero-token filter in front of them. |
 | runtime context | out | `context_files.py` — small current-state files other lanes read. |
-| dream gate | out | `adapters/dream_gate.py` — the AFK gate `hai-os/background/dream_tick.py` asks before a dream tick. |
+| dream gate | out | `adapters/dream_gate.py` — the AFK gate `pronis/background/dream_tick.py` asks before a dream tick. |
 | Matrix | in/out | `matrix/channel.py` on matrix-nio, registered into upstream's `ChannelRegistry`; go/no-go still open. |
 
 ## Modules
