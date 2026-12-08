@@ -25,6 +25,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from senses.pronis_env import env_value
+
 DEFAULT_DIR = "~/.local/state/hai-senses/context"
 
 # Token budget per file (~4 bytes/token, a stable rule of thumb that needs no
@@ -47,7 +49,7 @@ log = logging.getLogger("hai_senses.context_files")
 
 def context_dir(env: dict[str, str] | None = None) -> Path:
     env = os.environ if env is None else env
-    return Path(env.get("HAI_CONTEXT_DIR", DEFAULT_DIR)).expanduser()
+    return Path(env_value(env, "HAI_CONTEXT_DIR", DEFAULT_DIR)).expanduser()
 
 
 def budget_bytes(name: str) -> int:

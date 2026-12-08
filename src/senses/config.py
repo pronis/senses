@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from senses.auth import GATEWAY
+from senses.pronis_env import env_value
 
 DEFAULT_PORT = 18702
 DEFAULT_TOKEN_FILE = "~/.config/hai/token"
@@ -42,14 +43,14 @@ class Config:
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> Config:
         env = os.environ if env is None else env
-        token_file = Path(env.get("HAI_TOKEN_FILE", DEFAULT_TOKEN_FILE)).expanduser()
-        token_dir = Path(env.get("HAI_TOKEN_DIR", DEFAULT_TOKEN_DIR)).expanduser()
+        token_file = Path(env_value(env, "HAI_TOKEN_FILE", DEFAULT_TOKEN_FILE)).expanduser()
+        token_dir = Path(env_value(env, "HAI_TOKEN_DIR", DEFAULT_TOKEN_DIR)).expanduser()
         return cls(
             tokens=read_tokens(token_dir, token_file),
-            host=_validate_host(env.get("HAI_SENSES_HOST", "127.0.0.1"), env),
-            port=int(env.get("HAI_SENSES_PORT", DEFAULT_PORT)),
-            queue_path=env.get("HAI_SENSES_QUEUE", DEFAULT_QUEUE),
-            messenger_apps=_split_apps(env.get("HAI_SENSES_MESSENGER_APPS")),
+            host=_validate_host(env_value(env, "HAI_SENSES_HOST", "127.0.0.1"), env),
+            port=int(env_value(env, "HAI_SENSES_PORT", DEFAULT_PORT)),
+            queue_path=env_value(env, "HAI_SENSES_QUEUE", DEFAULT_QUEUE),
+            messenger_apps=_split_apps(env_value(env, "HAI_SENSES_MESSENGER_APPS")),
         )
 
 
@@ -61,7 +62,7 @@ def _split_apps(raw: str | None) -> tuple[str, ...]:
 
 def _validate_host(host: str, env: dict[str, str]) -> str:
     """Spec 2 rule 5: the door binds loopback only, unless the owner opts into LAN."""
-    if env.get(ALLOW_LAN_ENV) == "1":
+    if env_value(env, ALLOW_LAN_ENV) == "1":
         return host
     try:
         loopback = ipaddress.ip_address(host).is_loopback

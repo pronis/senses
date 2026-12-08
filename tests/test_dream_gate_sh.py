@@ -60,3 +60,13 @@ def test_does_not_wake_when_there_is_no_queue_yet(tmp_path):
         "wakeAgent": False,
         "reason": "no queue db yet",
     }
+
+
+def test_the_gate_reads_the_new_names(tmp_path):
+    queue_db = tmp_path / "q.db"
+    queue_db.write_text("x")
+    marker = tmp_path / "m"
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "PRONIS_SENSES_QUEUE": str(queue_db),
+           "PRONIS_DREAM_GATE_MARKER": str(marker)}
+    subprocess.run(["sh", str(SCRIPT)], capture_output=True, text=True, env=env, check=True)
+    assert marker.exists()
