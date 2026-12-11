@@ -57,7 +57,7 @@ def _post_event(
         f"{ingest_url.rstrip('/')}/v1/senses/event",
         data=body,
         method="POST",
-        headers={"content-type": "application/json", "X-Pronis-Token": token},
+        headers={"content-type": "application/json", "x-pronis-token": token},
     )
     try:
         with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT_S) as resp:

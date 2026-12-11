@@ -32,7 +32,7 @@ def running(config: Config):
 def post(server, body, token=TOKEN, path=ENDPOINT):
     headers = {"content-type": "application/json"}
     if token is not None:
-        headers["X-Pronis-Token"] = token
+        headers["x-pronis-token"] = token
     request = urllib.request.Request(
         server.url + path, data=json.dumps(body).encode(), headers=headers, method="POST"
     )
