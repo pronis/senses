@@ -2,7 +2,7 @@
 
 Pronis senses: the ingest daemon (`:18702`, EXTERNAL taint stamped at the door), adapters (D-Bus notifications, ActivityWatch, file watch), the real Matrix channel, and the bridge draining it all onto the OpenJarvis channel bus with the triage score table. Contract: Spec 2 in the vault's `HAI OS Fabric Specs.md`.
 
-Part of Pronis — OpenJarvis (fork: EvolveJarvis) is the core; this is a sidecar. Build-week rules: `pronis/RULES.md`.
+Part of Pronis — OpenJarvis (fork: engine) is the core; this is a sidecar. Build-week rules: `pronis/RULES.md`.
 
 ## The ingest door (`:18702`)
 
@@ -16,17 +16,17 @@ POST /v1/senses/event          X-HAI-Token: <shared local token>
 ```
 
 - `source`, `kind`, `payload` (object) and `urgency` (0.0–1.0) are required; `sender` is optional and may be null. Anything else is a `400`, and nothing is queued.
-- The token is the one every sidecar shares, read from `~/.config/hai/token` (`HAI_TOKEN_FILE`), sent as `X-HAI-Token`, `X-API-Key` or a bearer. Without it every request is a `401` — `sender` sets the R5 trust tier, so an open port would be an R5 bypass (Spec 2 rule 5). Config load refuses a non-loopback `HAI_SENSES_HOST` unless `HAI_SENSES_ALLOW_LAN=1` is also set. It also refuses a token file readable by group or others — `chmod 600` it.
+- The token is the one every sidecar shares, read from `~/.config/pronis/token` (`PRONIS_TOKEN_FILE`), sent as `X-HAI-Token`, `X-API-Key` or a bearer. Without it every request is a `401` — `sender` sets the R5 trust tier, so an open port would be an R5 bypass (Spec 2 rule 5). Config load refuses a non-loopback `PRONIS_SENSES_HOST` unless `PRONIS_SENSES_ALLOW_LAN=1` is also set. It also refuses a token file readable by group or others — `chmod 600` it.
 - `taint` is stamped by the door, never read off the request: an adapter that sends `"taint": "TRUSTED"` still gets `EXTERNAL` (rule 1).
 - `GET /healthz` (same token) answers `{"ok": true, "pending": n}`.
 
-Behind it, `SenseQueue` (SQLite at `~/.local/state/hai-senses/queue.db`, `HAI_SENSES_QUEUE`) is the durable buffer: `append` commits before the door answers, `lease(limit, lease_s)` hands events to a drainer under a deadline and `ack(ids)` retires them — an unacked lease is delivered again, so delivery is at-least-once and a restart loses nothing. A repeat of the same `(source, kind, hash(payload))` within 60 s returns the first event's id and queues nothing.
+Behind it, `SenseQueue` (SQLite at `~/.local/state/hai-senses/queue.db`, `PRONIS_SENSES_QUEUE`) is the durable buffer: `append` commits before the door answers, `lease(limit, lease_s)` hands events to a drainer under a deadline and `ack(ids)` retires them — an unacked lease is delivered again, so delivery is at-least-once and a restart loses nothing. A repeat of the same `(source, kind, hash(payload))` within 60 s returns the first event's id and queues nothing.
 
 | env | default |  |
 | --- | --- | --- |
-| `HAI_TOKEN_FILE` | `~/.config/hai/token` | the shared local secret |
-| `HAI_SENSES_HOST` / `HAI_SENSES_PORT` | `127.0.0.1` / `18702` | where the door listens |
-| `HAI_SENSES_QUEUE` | `~/.local/state/hai-senses/queue.db` | the durable queue |
+| `PRONIS_TOKEN_FILE` | `~/.config/pronis/token` | the shared local secret |
+| `PRONIS_SENSES_HOST` / `PRONIS_SENSES_PORT` | `127.0.0.1` / `18702` | where the door listens |
+| `PRONIS_SENSES_QUEUE` | `~/.local/state/hai-senses/queue.db` | the durable queue |
 
 Run it with `uv run hai-senses`; the gate is `./.conductor-check`.
 
@@ -38,9 +38,9 @@ The ActivityWatch, watchdog and D-Bus notification adapters live in the `hai-sen
 
 | kind | when | urgency |
 | --- | --- | --- |
-| `cpu_hot` / `cpu_cooled` | package temp reaches `HAI_MACHINE_CPU_HOT_C` (90) / falls 10 °C under it | 0.6 / 0.2 |
-| `memory_high` / `memory_ok` | RAM use reaches `HAI_MACHINE_RAM_HIGH_PCT` (90) / falls 10 points under it | 0.5 / 0.2 |
-| `battery_low` | draining and at or under `HAI_MACHINE_BATTERY_LOW_PCT` (15); plugging in clears it | 0.6 |
+| `cpu_hot` / `cpu_cooled` | package temp reaches `PRONIS_MACHINE_CPU_HOT_C` (90) / falls 10 °C under it | 0.6 / 0.2 |
+| `memory_high` / `memory_ok` | RAM use reaches `PRONIS_MACHINE_RAM_HIGH_PCT` (90) / falls 10 points under it | 0.5 / 0.2 |
+| `battery_low` | draining and at or under `PRONIS_MACHINE_BATTERY_LOW_PCT` (15); plugging in clears it | 0.6 |
 | `on_battery` / `on_mains` | the power source changed | 0.4 / 0.3 |
 | `gpu_awake` / `gpu_asleep` | the NVIDIA card's runtime power state changed | 0.2 |
 
@@ -77,9 +77,9 @@ Per-source overrides sit on top (`TriageTable.per_source`): ambient telemetry �
 
 Both paths sit a `ChangeGate` (`senses.change_gate`) in front of the score table — nanoclaw's zero-token principle applied to the live stream: a no-change tick from a source with a configured `SourcePolicy` (payload fields to ignore, an interval to dedup across — longer than the queue's own 60s window — a rate window and threshold) is answered in plain code and never reaches `table.decide`, so nothing downstream of triage wakes for it. A rate spike is never suppressed; it still reaches triage, carrying `spike: true` on the decision instead. A source with no policy configured is never throttled — only `activitywatch` and `watchdog` get one by default, same sources the triage table already treats as ambient.
 
-The bridge needs the engine, so it lives behind the `bridge` extra pointing at the EvolveJarvis worktree beside this repo (`../.wt/evolve`); the door and most adapters stay stdlib-only — `dbus_notify` is the one exception, needing `jeepney` for D-Bus.
+The bridge needs the engine, so it lives behind the `bridge` extra pointing at the engine worktree beside this repo (`../.wt/evolve`); the door and most adapters stay stdlib-only — `dbus_notify` is the one exception, needing `jeepney` for D-Bus.
 
-A notification from a desktop messenger app (Signal, Slack, Element and so on) keeps its app name, but its summary becomes "New message" and its body is emptied, both in the event sent to the door and in `system.json`, so chat text never reaches the engine or a cloud model. The app list is the comma-separated `HAI_SENSES_MESSENGER_APPS` (matched case-insensitively); unset, it covers the common Linux chat clients, and setting it replaces that list entirely.
+A notification from a desktop messenger app (Signal, Slack, Element and so on) keeps its app name, but its summary becomes "New message" and its body is emptied, both in the event sent to the door and in `system.json`, so chat text never reaches the engine or a cloud model. The app list is the comma-separated `PRONIS_SENSES_MESSENGER_APPS` (matched case-insensitively); unset, it covers the common Linux chat clients, and setting it replaces that list entirely.
 
 ## The real Matrix channel (`matrix/`)
 
@@ -92,7 +92,7 @@ modules = ["senses.plugin", "matrix.plugin"]
 
 It registers under `matrix-nio`, not `matrix` — upstream's own `channels` package already auto-imports a send-only `matrix` stub (httpx, no sync loop, no inbound messages) the moment anything imports `openjarvis.channels`, and `ChannelRegistry.register` raises on a duplicate key. A distinct id is how this coexists with that stub instead of breaking the import for every channel.
 
-Unlike `senses`, this channel is a real two-way client: `connect()` logs in with `restore_login` (no password flow — pairing a login is the owner's step, see `hai-texting/docs/compose.yaml`) and runs `AsyncClient.sync_forever()` on its own thread and event loop. Every inbound `m.room.message` is delivered to registered handlers and published as `CHANNEL_MESSAGE_RECEIVED`, stamped `taint: EXTERNAL` unconditionally — a Matrix event is external content by the same house rule the senses door applies (Spec 2 rule 1). The sender's Matrix user id is resolved to a trust tier through upstream's own `[channel.identity]` map (`openjarvis.security.trust`), never a second copy of that logic here; passing no `config` leaves every sender unresolved, same as upstream does with the feature off.
+Unlike `senses`, this channel is a real two-way client: `connect()` logs in with `restore_login` (no password flow — pairing a login is the owner's step, see `texting/docs/compose.yaml`) and runs `AsyncClient.sync_forever()` on its own thread and event loop. Every inbound `m.room.message` is delivered to registered handlers and published as `CHANNEL_MESSAGE_RECEIVED`, stamped `taint: EXTERNAL` unconditionally — a Matrix event is external content by the same house rule the senses door applies (Spec 2 rule 1). The sender's Matrix user id is resolved to a trust tier through upstream's own `[channel.identity]` map (`openjarvis.security.trust`), never a second copy of that logic here; passing no `config` leaves every sender unresolved, same as upstream does with the feature off.
 
 `send()` is the engine's `channel_send` sink (`openjarvis.security.taint.EXTERNAL_SINKS`): EXTERNAL content driving it needs an approval on top of the usual checks, but that enforcement lives at the tool-dispatch layer (E1) and is out of scope here — this method does the `room_send` unconditionally once it is actually reached, same as upstream's `matrix` stub.
 
@@ -103,7 +103,7 @@ Unlike `senses`, this channel is a real two-way client: `connect()` logs in with
 | `MATRIX_ACCESS_TOKEN` | the bot account's own token              | required |
 | `MATRIX_DEVICE_ID`    | default `hai-senses-matrix`              |          |
 
-Needs the engine (`ChannelRegistry`, `security.trust`), so it lives behind the `matrix` extra along with `matrix-nio`. Tests (`tests/test_matrix_channel.py`) drive a real `nio.AsyncClient` against a loopback `aiohttp.web` fake homeserver — no real homeserver, no real credentials. `hai-texting/docs/compose.yaml` (the Matrix hub moved to `hai-texting`, D.73) is the reference stack this channel talks to: a Tuwunel homeserver plus mautrix-whatsapp/mautrix-signal bridges, every credential a placeholder — generating each bridge's registration and pairing a real login are the owner's step, not something a task should script.
+Needs the engine (`ChannelRegistry`, `security.trust`), so it lives behind the `matrix` extra along with `matrix-nio`. Tests (`tests/test_matrix_channel.py`) drive a real `nio.AsyncClient` against a loopback `aiohttp.web` fake homeserver — no real homeserver, no real credentials. `texting/docs/compose.yaml` (the Matrix hub moved to `hai-texting`, D.73) is the reference stack this channel talks to: a Tuwunel homeserver plus mautrix-whatsapp/mautrix-signal bridges, every credential a placeholder — generating each bridge's registration and pairing a real login are the owner's step, not something a task should script.
 
 ## The desktop senses addon (`hai-senses-sources`)
 
@@ -113,11 +113,11 @@ The ActivityWatch poller, the file watchdog and the D-Bus notification monitor a
 
 Two cheap, independent checks a scheduler runs before paying for a dream-tick agent turn (Blueprint §Background: the AFK gate the field survey found nowhere, plus nanoclaw's zero-token change gate).
 
-`adapters/dream_gate.sh` costs a `stat()` and nothing else: it compares the senses queue db's mtime+size against a marker file from the last tick and answers `{"wakeAgent": false, ...}` the instant nothing has arrived since, before any network call is even considered. Run it first; only call the AFK check below once it answers `true`. Configurable via `HAI_SENSES_QUEUE` and `HAI_DREAM_GATE_MARKER` (defaults under `~/.local/state/hai-senses/`).
+`adapters/dream_gate.sh` costs a `stat()` and nothing else: it compares the senses queue db's mtime+size against a marker file from the last tick and answers `{"wakeAgent": false, ...}` the instant nothing has arrived since, before any network call is even considered. Run it first; only call the AFK check below once it answers `true`. Configurable via `PRONIS_SENSES_QUEUE` and `PRONIS_DREAM_GATE_MARKER` (defaults under `~/.local/state/hai-senses/`).
 
 ## Runtime-context contract (`senses.context_files`)
 
-Alongside the queue, C2/C3/C4 each maintain a small current-state file under one directory (`~/.local/state/hai-senses/context/`, `HAI_CONTEXT_DIR`), so R4's dispatch briefing reads one ordered set of files instead of querying every sense:
+Alongside the queue, C2/C3/C4 each maintain a small current-state file under one directory (`~/.local/state/hai-senses/context/`, `PRONIS_CONTEXT_DIR`), so R4's dispatch briefing reads one ordered set of files instead of querying every sense:
 
 | file | written by | budget |
 | --- | --- | --- |

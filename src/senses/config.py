@@ -12,13 +12,13 @@ from senses.auth import GATEWAY
 from senses.pronis_env import env_value
 
 DEFAULT_PORT = 18702
-DEFAULT_TOKEN_FILE = "~/.config/hai/token"
+DEFAULT_TOKEN_FILE = "~/.config/pronis/token"
 # One file per principal: `tokens/gateway`, `tokens/senses`, ... The single file above is
 # the pre-migration shape and stays readable, so an already-installed box keeps working.
-DEFAULT_TOKEN_DIR = "~/.config/hai/tokens"
+DEFAULT_TOKEN_DIR = "~/.config/pronis/tokens"
 DEFAULT_QUEUE = "~/.local/state/hai-senses/queue.db"
 MAX_BODY_BYTES = 256 * 1024
-ALLOW_LAN_ENV = "HAI_SENSES_ALLOW_LAN"
+ALLOW_LAN_ENV = "PRONIS_SENSES_ALLOW_LAN"
 # Chat apps whose notification text never enters HAI OS (names as they send them over D-Bus,
 # matched case-insensitively). Not checked against a live capture of each app.
 DEFAULT_MESSENGER_APPS = (
@@ -43,14 +43,14 @@ class Config:
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> Config:
         env = os.environ if env is None else env
-        token_file = Path(env_value(env, "HAI_TOKEN_FILE", DEFAULT_TOKEN_FILE)).expanduser()
-        token_dir = Path(env_value(env, "HAI_TOKEN_DIR", DEFAULT_TOKEN_DIR)).expanduser()
+        token_file = Path(env_value(env, "PRONIS_TOKEN_FILE", DEFAULT_TOKEN_FILE)).expanduser()
+        token_dir = Path(env_value(env, "PRONIS_TOKEN_DIR", DEFAULT_TOKEN_DIR)).expanduser()
         return cls(
             tokens=read_tokens(token_dir, token_file),
-            host=_validate_host(env_value(env, "HAI_SENSES_HOST", "127.0.0.1"), env),
-            port=int(env_value(env, "HAI_SENSES_PORT", DEFAULT_PORT)),
-            queue_path=env_value(env, "HAI_SENSES_QUEUE", DEFAULT_QUEUE),
-            messenger_apps=_split_apps(env_value(env, "HAI_SENSES_MESSENGER_APPS")),
+            host=_validate_host(env_value(env, "PRONIS_SENSES_HOST", "127.0.0.1"), env),
+            port=int(env_value(env, "PRONIS_SENSES_PORT", DEFAULT_PORT)),
+            queue_path=env_value(env, "PRONIS_SENSES_QUEUE", DEFAULT_QUEUE),
+            messenger_apps=_split_apps(env_value(env, "PRONIS_SENSES_MESSENGER_APPS")),
         )
 
 
@@ -70,7 +70,7 @@ def _validate_host(host: str, env: dict[str, str]) -> str:
         loopback = False
     if not loopback:
         raise ConfigError(
-            f"HAI_SENSES_HOST {host!r} is not loopback; "
+            f"PRONIS_SENSES_HOST {host!r} is not loopback; "
             f"set {ALLOW_LAN_ENV}=1 to bind beyond localhost"
         )
     return host

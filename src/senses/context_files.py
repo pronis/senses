@@ -49,7 +49,7 @@ log = logging.getLogger("hai_senses.context_files")
 
 def context_dir(env: dict[str, str] | None = None) -> Path:
     env = os.environ if env is None else env
-    return Path(env_value(env, "HAI_CONTEXT_DIR", DEFAULT_DIR)).expanduser()
+    return Path(env_value(env, "PRONIS_CONTEXT_DIR", DEFAULT_DIR)).expanduser()
 
 
 def budget_bytes(name: str) -> int:

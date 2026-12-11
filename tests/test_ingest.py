@@ -162,8 +162,8 @@ def test_config_reads_port_18702_by_default(tmp_path):
     path = tmp_path / "token"
     path.write_text(TOKEN)
     path.chmod(0o600)
-    # An absent token dir, or the box's own ~/.config/hai/tokens adds every real caller.
-    config = Config.from_env({"HAI_TOKEN_FILE": str(path), "HAI_TOKEN_DIR": str(tmp_path / "none")})
+    # An absent token dir, or the box's own ~/.config/pronis/tokens adds every real caller.
+    config = Config.from_env({"PRONIS_TOKEN_FILE": str(path), "PRONIS_TOKEN_DIR": str(tmp_path / "none")})
     assert (config.host, config.port, config.tokens) == ("127.0.0.1", 18702, {"gateway": TOKEN})
 
 
@@ -172,7 +172,7 @@ def test_a_non_loopback_host_is_refused(tmp_path):
     path.write_text(TOKEN)
     path.chmod(0o600)
     with pytest.raises(ConfigError):
-        Config.from_env({"HAI_TOKEN_FILE": str(path), "HAI_SENSES_HOST": "0.0.0.0"})
+        Config.from_env({"PRONIS_TOKEN_FILE": str(path), "PRONIS_SENSES_HOST": "0.0.0.0"})
 
 
 def test_a_non_loopback_host_is_accepted_with_allow_lan(tmp_path):
@@ -181,9 +181,9 @@ def test_a_non_loopback_host_is_accepted_with_allow_lan(tmp_path):
     path.chmod(0o600)
     config = Config.from_env(
         {
-            "HAI_TOKEN_FILE": str(path),
-            "HAI_SENSES_HOST": "0.0.0.0",
-            "HAI_SENSES_ALLOW_LAN": "1",
+            "PRONIS_TOKEN_FILE": str(path),
+            "PRONIS_SENSES_HOST": "0.0.0.0",
+            "PRONIS_SENSES_ALLOW_LAN": "1",
         }
     )
     assert config.host == "0.0.0.0"
