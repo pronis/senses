@@ -10,5 +10,6 @@ from collections.abc import Mapping
 
 
 def env_value(env: Mapping[str, str], name: str, default=None):
-    """`PRONIS_X` if set (even empty), else `HAI_X`, else `default`; `name` is the old one."""
-    return env.get("PRONIS_" + name.removeprefix("HAI_"), env.get(name, default))
+    """`PRONIS_X` if set (even empty), else `HAI_X`, else `default`; either spelling in `name`."""
+    base = name.removeprefix("PRONIS_").removeprefix("HAI_")
+    return env.get("PRONIS_" + base, env.get("HAI_" + base, default))

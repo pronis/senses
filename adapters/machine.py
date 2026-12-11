@@ -78,7 +78,9 @@ class Limits:
         return cls(
             cpu_hot_c=int(env_value(e, "PRONIS_MACHINE_CPU_HOT_C", cls.cpu_hot_c)),
             ram_high_pct=int(env_value(e, "PRONIS_MACHINE_RAM_HIGH_PCT", cls.ram_high_pct)),
-            battery_low_pct=int(env_value(e, "PRONIS_MACHINE_BATTERY_LOW_PCT", cls.battery_low_pct)),
+            battery_low_pct=int(
+                env_value(e, "PRONIS_MACHINE_BATTERY_LOW_PCT", cls.battery_low_pct)
+            ),
         )
 
 
