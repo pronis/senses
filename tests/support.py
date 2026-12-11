@@ -1,6 +1,6 @@
 """Fakes the door-side tests share: an ingest door on a tmp queue and an ActivityWatch stand-in.
 
-The addon's own copy lives in hai-senses-sources/tests/test_activitywatch.py; this one serves the
+The addon's own copy lives in senses-sources/tests/test_activitywatch.py; this one serves the
 dream gate, the machine adapter and the batch test that stay with the core senses.
 """
 

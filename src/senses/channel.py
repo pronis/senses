@@ -38,7 +38,7 @@ DEFAULT_POLL_S = 1.0
 MAX_DELIVERY_ATTEMPTS = 3
 PURGE_EVERY_S = 60.0
 
-log = logging.getLogger("hai_senses.channel")
+log = logging.getLogger("senses.channel")
 
 
 @ChannelRegistry.register(CHANNEL_ID)

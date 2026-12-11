@@ -26,13 +26,12 @@ dev = [
 ]
 
 [tool.uv.sources]
-# engine, now a sibling directory inside hai-os (hai-os RULES.md). Was
+# engine, now a sibling directory of the composition root (its RULES.md). Was
 # `../.wt/evolve` until 2026-09-08: a stale worktree snapshot missing fixes the
 # live checkout already had, so this repo was validated against old openjarvis.
 openjarvis = { path = "../engine" }
 
 [project.scripts]
-hai-senses = "senses.__main__:main"
 pronis-senses = "senses.__main__:main"
 
 [build-system]
@@ -40,7 +39,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/senses", "src/hai_senses"]
+packages = ["src/senses"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
@@ -50,7 +49,3 @@ line-length = 100
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
-
-[tool.ruff.lint.per-file-ignores]
-# The alias shim is copied verbatim across the sidecars.
-"src/hai_senses/__init__.py" = ["E501"]
