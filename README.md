@@ -9,14 +9,14 @@ Part of Pronis — OpenJarvis (fork: engine) is the core; this is a sidecar. Bui
 One authenticated endpoint. Every payload that enters Pronis through a sense enters here, and enters `EXTERNAL`.
 
 ```
-POST /v1/senses/event          X-HAI-Token: <shared local token>
+POST /v1/senses/event          X-Pronis-Token: <shared local token>
 { "source": "dbus-notify", "kind": "notification",
   "payload": {...}, "urgency": 0.4, "sender": "sam" }
 → 202 {"id": 17, "deduped": false, "taint": "EXTERNAL"}
 ```
 
 - `source`, `kind`, `payload` (object) and `urgency` (0.0–1.0) are required; `sender` is optional and may be null. Anything else is a `400`, and nothing is queued.
-- The token is the one every sidecar shares, read from `~/.config/pronis/token` (`PRONIS_TOKEN_FILE`), sent as `X-HAI-Token`, `X-API-Key` or a bearer. Without it every request is a `401` — `sender` sets the R5 trust tier, so an open port would be an R5 bypass (Spec 2 rule 5). Config load refuses a non-loopback `PRONIS_SENSES_HOST` unless `PRONIS_SENSES_ALLOW_LAN=1` is also set. It also refuses a token file readable by group or others — `chmod 600` it.
+- The token is the one every sidecar shares, read from `~/.config/pronis/token` (`PRONIS_TOKEN_FILE`), sent as `X-Pronis-Token`, `X-API-Key` or a bearer. Without it every request is a `401` — `sender` sets the R5 trust tier, so an open port would be an R5 bypass (Spec 2 rule 5). Config load refuses a non-loopback `PRONIS_SENSES_HOST` unless `PRONIS_SENSES_ALLOW_LAN=1` is also set. It also refuses a token file readable by group or others — `chmod 600` it.
 - `taint` is stamped by the door, never read off the request: an adapter that sends `"taint": "TRUSTED"` still gets `EXTERNAL` (rule 1).
 - `GET /healthz` (same token) answers `{"ok": true, "pending": n}`.
 
