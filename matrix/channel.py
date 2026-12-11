@@ -57,7 +57,7 @@ DEFAULT_SEND_TIMEOUT_S = 10.0
 DEFAULT_START_TIMEOUT_S = 10.0
 DEFAULT_SYNC_TIMEOUT_MS = 30_000
 
-log = logging.getLogger("hai_senses.matrix.channel")
+log = logging.getLogger("senses.matrix.channel")
 
 
 @ChannelRegistry.register(CHANNEL_ID)

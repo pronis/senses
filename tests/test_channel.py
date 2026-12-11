@@ -184,7 +184,7 @@ def test_a_permanently_broken_handler_is_dropped_after_three_attempts(channel, q
     channel.drain()
     assert queue.pending() == 1
 
-    with caplog.at_level("ERROR", logger="hai_senses.channel"):
+    with caplog.at_level("ERROR", logger="senses.channel"):
         channel.drain()
 
     assert queue.pending() == 0
@@ -264,7 +264,7 @@ def test_a_broken_drain_call_does_not_kill_the_loop(bus, queue_path, monkeypatch
         return real_drain(limit)
 
     monkeypatch.setattr(ch, "drain", flaky_drain)
-    with caplog.at_level("ERROR", logger="hai_senses.channel"):
+    with caplog.at_level("ERROR", logger="senses.channel"):
         ch.connect(poll_s=0.01)
         try:
             push(ch._queue)

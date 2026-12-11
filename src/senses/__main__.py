@@ -1,4 +1,4 @@
-"""`hai-senses` — the ingest door on :18702."""
+"""`pronis-senses` — the ingest door on :18702."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ def main() -> int:
     try:
         serve()
     except ConfigError as exc:
-        print(f"hai-senses: {exc}", file=sys.stderr)
+        print(f"pronis-senses: {exc}", file=sys.stderr)
         return 2
     except KeyboardInterrupt:
         return 0
