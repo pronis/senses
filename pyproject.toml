@@ -26,10 +26,10 @@ dev = [
 ]
 
 [tool.uv.sources]
-# EvolveJarvis, now a sibling directory inside hai-os (hai-os RULES.md). Was
+# engine, now a sibling directory inside hai-os (hai-os RULES.md). Was
 # `../.wt/evolve` until 2026-09-08: a stale worktree snapshot missing fixes the
 # live checkout already had, so this repo was validated against old openjarvis.
-openjarvis = { path = "../EvolveJarvis" }
+openjarvis = { path = "../engine" }
 
 [project.scripts]
 hai-senses = "senses.__main__:main"

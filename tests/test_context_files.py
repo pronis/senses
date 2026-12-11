@@ -8,7 +8,7 @@ from senses import context_files
 
 
 def _env(tmp_path):
-    return {"HAI_CONTEXT_DIR": str(tmp_path / "context")}
+    return {"PRONIS_CONTEXT_DIR": str(tmp_path / "context")}
 
 
 def test_write_state_writes_a_readable_json_file(tmp_path):
@@ -48,7 +48,7 @@ def test_write_state_rejects_an_unknown_file_name(tmp_path):
 def test_write_state_safe_swallows_an_unwritable_directory(tmp_path):
     blocker = tmp_path / "blocked"
     blocker.write_text("not a directory")  # mkdir(parents=True) under this must fail
-    env = {"HAI_CONTEXT_DIR": str(blocker / "context")}
+    env = {"PRONIS_CONTEXT_DIR": str(blocker / "context")}
 
     assert context_files.write_state_safe("system", {"app": "x"}, env) is False
 

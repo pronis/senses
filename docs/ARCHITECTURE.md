@@ -16,7 +16,7 @@ Callers do their own work: a source polls itself and POSTs. The door never reach
 
 `[plugins] modules = ["senses.plugin"]` plus `[channel] enabled = true, default_channel = "senses"` — registering `ChannelRegistry` key `senses`.
 
-Not yet importable from the gateway venv. The decided fix is a `PYTHONPATH` drop-in naming `hai-senses/src`, never installing the sidecar into that venv. `matrix.plugin` stays out of `modules` for the same reason: it lives outside `src/`.
+Not yet importable from the gateway venv. The decided fix is a `PYTHONPATH` drop-in naming `senses/src`, never installing the sidecar into that venv. `matrix.plugin` stays out of `modules` for the same reason: it lives outside `src/`.
 
 ## Seams
 

@@ -57,7 +57,7 @@ def _post_event(
         f"{ingest_url.rstrip('/')}/v1/senses/event",
         data=body,
         method="POST",
-        headers={"content-type": "application/json", "X-HAI-Token": token},
+        headers={"content-type": "application/json", "x-pronis-token": token},
     )
     try:
         with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT_S) as resp:
@@ -76,9 +76,11 @@ class Limits:
     def from_env(cls, env: Mapping[str, str] | None = None) -> Limits:
         e: Mapping[str, str] = os.environ if env is None else env
         return cls(
-            cpu_hot_c=int(env_value(e, "HAI_MACHINE_CPU_HOT_C", cls.cpu_hot_c)),
-            ram_high_pct=int(env_value(e, "HAI_MACHINE_RAM_HIGH_PCT", cls.ram_high_pct)),
-            battery_low_pct=int(env_value(e, "HAI_MACHINE_BATTERY_LOW_PCT", cls.battery_low_pct)),
+            cpu_hot_c=int(env_value(e, "PRONIS_MACHINE_CPU_HOT_C", cls.cpu_hot_c)),
+            ram_high_pct=int(env_value(e, "PRONIS_MACHINE_RAM_HIGH_PCT", cls.ram_high_pct)),
+            battery_low_pct=int(
+                env_value(e, "PRONIS_MACHINE_BATTERY_LOW_PCT", cls.battery_low_pct)
+            ),
         )
 
 

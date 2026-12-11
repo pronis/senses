@@ -18,8 +18,8 @@ def run_gate(tmp_path, queue_db):
     env = {
         "PATH": "/usr/bin:/bin",
         "HOME": str(tmp_path),
-        "HAI_SENSES_QUEUE": str(queue_db),
-        "HAI_DREAM_GATE_MARKER": str(tmp_path / "dream_gate.marker"),
+        "PRONIS_SENSES_QUEUE": str(queue_db),
+        "PRONIS_DREAM_GATE_MARKER": str(tmp_path / "dream_gate.marker"),
     }
     result = subprocess.run(
         ["sh", str(SCRIPT)], capture_output=True, text=True, env=env, check=True
