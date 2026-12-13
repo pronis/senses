@@ -5,17 +5,17 @@ from __future__ import annotations
 import ipaddress
 import os
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from senses.auth import GATEWAY
+from senses.state import state_path
 
 DEFAULT_PORT = 18702
 DEFAULT_TOKEN_FILE = "~/.config/pronis/token"
 # One file per principal: `tokens/gateway`, `tokens/senses`, ... The single file above is
 # the pre-migration shape and stays readable, so an already-installed box keeps working.
 DEFAULT_TOKEN_DIR = "~/.config/pronis/tokens"
-DEFAULT_QUEUE = "~/.local/state/hai-senses/queue.db"
 MAX_BODY_BYTES = 256 * 1024
 ALLOW_LAN_ENV = "PRONIS_SENSES_ALLOW_LAN"
 # Chat apps whose notification text never enters this box's memory (names as sent over D-Bus,
@@ -36,7 +36,7 @@ class Config:
     tokens: Mapping[str, str]
     host: str = "127.0.0.1"
     port: int = DEFAULT_PORT
-    queue_path: str = DEFAULT_QUEUE
+    queue_path: str = field(default_factory=lambda: str(state_path("queue.db")))
     messenger_apps: tuple[str, ...] = DEFAULT_MESSENGER_APPS
 
     @classmethod
@@ -48,7 +48,7 @@ class Config:
             tokens=read_tokens(token_dir, token_file),
             host=_validate_host(env.get("PRONIS_SENSES_HOST", "127.0.0.1"), env),
             port=int(env.get("PRONIS_SENSES_PORT", DEFAULT_PORT)),
-            queue_path=env.get("PRONIS_SENSES_QUEUE", DEFAULT_QUEUE),
+            queue_path=env.get("PRONIS_SENSES_QUEUE") or str(state_path("queue.db")),
             messenger_apps=_split_apps(env.get("PRONIS_SENSES_MESSENGER_APPS")),
         )
 

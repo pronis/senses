@@ -20,13 +20,13 @@ POST /v1/senses/event          X-Pronis-Token: <shared local token>
 - `taint` is stamped by the door, never read off the request: an adapter that sends `"taint": "TRUSTED"` still gets `EXTERNAL` (rule 1).
 - `GET /healthz` (same token) answers `{"ok": true, "pending": n}`.
 
-Behind it, `SenseQueue` (SQLite at `~/.local/state/hai-senses/queue.db`, `PRONIS_SENSES_QUEUE`) is the durable buffer: `append` commits before the door answers, `lease(limit, lease_s)` hands events to a drainer under a deadline and `ack(ids)` retires them — an unacked lease is delivered again, so delivery is at-least-once and a restart loses nothing. A repeat of the same `(source, kind, hash(payload))` within 60 s returns the first event's id and queues nothing.
+Behind it, `SenseQueue` (SQLite at `~/.local/state/pronis/senses/queue.db`, `PRONIS_SENSES_QUEUE`) is the durable buffer: `append` commits before the door answers, `lease(limit, lease_s)` hands events to a drainer under a deadline and `ack(ids)` retires them — an unacked lease is delivered again, so delivery is at-least-once and a restart loses nothing. A repeat of the same `(source, kind, hash(payload))` within 60 s returns the first event's id and queues nothing.
 
 | env | default |  |
 | --- | --- | --- |
 | `PRONIS_TOKEN_FILE` | `~/.config/pronis/token` | the shared local secret |
 | `PRONIS_SENSES_HOST` / `PRONIS_SENSES_PORT` | `127.0.0.1` / `18702` | where the door listens |
-| `PRONIS_SENSES_QUEUE` | `~/.local/state/hai-senses/queue.db` | the durable queue |
+| `PRONIS_SENSES_QUEUE` | `~/.local/state/pronis/senses/queue.db` | the durable queue; a box that has not run setup still reads `~/.local/state/hai-senses/` |
 
 Run it with `uv run pronis-senses`; the gate is `./.conductor-check`.
 
@@ -113,11 +113,11 @@ The ActivityWatch poller, the file watchdog and the D-Bus notification monitor a
 
 Two cheap, independent checks a scheduler runs before paying for a dream-tick agent turn (Blueprint §Background: the AFK gate the field survey found nowhere, plus nanoclaw's zero-token change gate).
 
-`adapters/dream_gate.sh` costs a `stat()` and nothing else: it compares the senses queue db's mtime+size against a marker file from the last tick and answers `{"wakeAgent": false, ...}` the instant nothing has arrived since, before any network call is even considered. Run it first; only call the AFK check below once it answers `true`. Configurable via `PRONIS_SENSES_QUEUE` and `PRONIS_DREAM_GATE_MARKER` (defaults under `~/.local/state/hai-senses/`).
+`adapters/dream_gate.sh` costs a `stat()` and nothing else: it compares the senses queue db's mtime+size against a marker file from the last tick and answers `{"wakeAgent": false, ...}` the instant nothing has arrived since, before any network call is even considered. Run it first; only call the AFK check below once it answers `true`. Configurable via `PRONIS_SENSES_QUEUE` and `PRONIS_DREAM_GATE_MARKER` (defaults under `~/.local/state/pronis/senses/`).
 
 ## Runtime-context contract (`senses.context_files`)
 
-Alongside the queue, C2/C3/C4 each maintain a small current-state file under one directory (`~/.local/state/hai-senses/context/`, `PRONIS_CONTEXT_DIR`), so R4's dispatch briefing reads one ordered set of files instead of querying every sense:
+Alongside the queue, C2/C3/C4 each maintain a small current-state file under one directory (`~/.local/state/pronis/senses/context/`, `PRONIS_CONTEXT_DIR`), so R4's dispatch briefing reads one ordered set of files instead of querying every sense:
 
 | file | written by | budget |
 | --- | --- | --- |

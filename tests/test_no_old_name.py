@@ -16,7 +16,7 @@ ALLOWED = {
 }
 # Line pattern -> why that spelling stays.
 LINES = {
-    r"\.local/state/hai-senses": "state folder with queue.db; moves in the data-folders step",
+    r"\.local/state/hai-senses": "the old state folder, read per use until a box has run the move",
     r"hai-senses-matrix": "default Matrix device id: the homeserver knows the login by it",
     r"HAI OS Fabric Specs": "the title of a note in the owner's vault",
 }
