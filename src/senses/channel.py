@@ -28,8 +28,8 @@ from openjarvis.core.events import EventType
 from openjarvis.core.registry import ChannelRegistry
 
 from senses.change_gate import ChangeGate
-from senses.config import DEFAULT_QUEUE
 from senses.queue import QueuedEvent, SenseQueue
+from senses.state import state_path
 from senses.triage import ESCALATE, REACT, SenseEventType, TriageDecision, TriageTable
 
 CHANNEL_ID = "senses"
@@ -64,7 +64,7 @@ class SensesChannel(BaseChannel):
         *,
         bus: Any | None = None,
         queue: SenseQueue | None = None,
-        queue_path: str = DEFAULT_QUEUE,
+        queue_path: str | None = None,
         table: TriageTable | None = None,
         gate: ChangeGate | None = None,
     ) -> None:
@@ -72,7 +72,7 @@ class SensesChannel(BaseChannel):
         self._table = TriageTable() if table is None else table
         self._gate = ChangeGate() if gate is None else gate
         self._queue = queue
-        self._queue_path = queue_path
+        self._queue_path = queue_path or str(state_path("queue.db"))
         self._owns_queue = queue is None
         self._handlers: list[ChannelHandler] = []
         self._status = ChannelStatus.DISCONNECTED
