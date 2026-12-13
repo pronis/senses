@@ -1,4 +1,4 @@
-# hai-senses — ARCHITECTURE
+# senses — ARCHITECTURE
 
 ## What it owns
 

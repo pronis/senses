@@ -1,4 +1,4 @@
-# hai-senses
+# senses
 
 Pronis senses: the ingest daemon (`:18702`, EXTERNAL taint stamped at the door), adapters (D-Bus notifications, ActivityWatch, file watch), the real Matrix channel, and the bridge draining it all onto the OpenJarvis channel bus with the triage score table. Contract: Spec 2 in the vault's `HAI OS Fabric Specs.md`.
 
@@ -28,11 +28,11 @@ Behind it, `SenseQueue` (SQLite at `~/.local/state/hai-senses/queue.db`, `PRONIS
 | `PRONIS_SENSES_HOST` / `PRONIS_SENSES_PORT` | `127.0.0.1` / `18702` | where the door listens |
 | `PRONIS_SENSES_QUEUE` | `~/.local/state/hai-senses/queue.db` | the durable queue |
 
-Run it with `uv run hai-senses`; the gate is `./.conductor-check`.
+Run it with `uv run pronis-senses`; the gate is `./.conductor-check`.
 
 ## Adapters (`adapters/`)
 
-The ActivityWatch, watchdog and D-Bus notification adapters live in the `hai-senses-sources` addon repo; what stays here is the machine-vitals adapter and the dream gate.
+The ActivityWatch, watchdog and D-Bus notification adapters live in the `senses-sources` addon repo; what stays here is the machine-vitals adapter and the dream gate.
 
 `adapters/machine.py` reads the box's vitals every 5 s from sysfs and `/proc`, the same readings polybar shows: CPU package temperature, CPU and RAM use, battery level and state, mains or battery, power draw (the battery gauge when draining, the psys RAPL counter on mains) and whether the NVIDIA card is awake. Every poll overwrites the `machine` context file; an event goes through the door only on an edge, as `source: "machine"`:
 
@@ -96,18 +96,18 @@ Unlike `senses`, this channel is a real two-way client: `connect()` logs in with
 
 `send()` is the engine's `channel_send` sink (`openjarvis.security.taint.EXTERNAL_SINKS`): EXTERNAL content driving it needs an approval on top of the usual checks, but that enforcement lives at the tool-dispatch layer (E1) and is out of scope here — this method does the `room_send` unconditionally once it is actually reached, same as upstream's `matrix` stub.
 
-| env                   |                                          |          |
-| --------------------- | ---------------------------------------- | -------- |
-| `MATRIX_HOMESERVER`   | full URL, e.g. `https://hai.example.org` | required |
-| `MATRIX_USER_ID`      | `@hai-senses:hai.example.org`            | required |
-| `MATRIX_ACCESS_TOKEN` | the bot account's own token              | required |
-| `MATRIX_DEVICE_ID`    | default `hai-senses-matrix`              |          |
+| env |  |  |
+| --- | --- | --- |
+| `MATRIX_HOMESERVER` | full URL, e.g. `https://matrix.example.org` | required |
+| `MATRIX_USER_ID` | `@senses:matrix.example.org` | required |
+| `MATRIX_ACCESS_TOKEN` | the bot account's own token | required |
+| `MATRIX_DEVICE_ID` | default `hai-senses-matrix` |  |
 
-Needs the engine (`ChannelRegistry`, `security.trust`), so it lives behind the `matrix` extra along with `matrix-nio`. Tests (`tests/test_matrix_channel.py`) drive a real `nio.AsyncClient` against a loopback `aiohttp.web` fake homeserver — no real homeserver, no real credentials. `texting/docs/compose.yaml` (the Matrix hub moved to `hai-texting`, D.73) is the reference stack this channel talks to: a Tuwunel homeserver plus mautrix-whatsapp/mautrix-signal bridges, every credential a placeholder — generating each bridge's registration and pairing a real login are the owner's step, not something a task should script.
+Needs the engine (`ChannelRegistry`, `security.trust`), so it lives behind the `matrix` extra along with `matrix-nio`. Tests (`tests/test_matrix_channel.py`) drive a real `nio.AsyncClient` against a loopback `aiohttp.web` fake homeserver — no real homeserver, no real credentials. `texting/docs/compose.yaml` (the Matrix hub moved to `texting`, D.73) is the reference stack this channel talks to: a Tuwunel homeserver plus mautrix-whatsapp/mautrix-signal bridges, every credential a placeholder — generating each bridge's registration and pairing a real login are the owner's step, not something a task should script.
 
-## The desktop senses addon (`hai-senses-sources`)
+## The desktop senses addon (`senses-sources`)
 
-The ActivityWatch poller, the file watchdog and the D-Bus notification monitor are the `senses-sources` addon, a repo of its own (`hai-senses-sources`, proprietary, off in a fresh install and kept on for every box that ran them before). Its three units run this repo's interpreter with that checkout as the working directory. The machine-vitals adapter stays core, because the status panel reads its `machine` context file.
+The ActivityWatch poller, the file watchdog and the D-Bus notification monitor are the `senses-sources` addon, a repo of its own (`senses-sources`, proprietary, off in a fresh install and kept on for every box that ran them before). Its three units run this repo's interpreter with that checkout as the working directory. The machine-vitals adapter stays core, because the status panel reads its `machine` context file.
 
 ## Background slot gates (`adapters/dream_gate.*`)
 

@@ -6,8 +6,8 @@
 # trip to AW, so it is only worth running once this gate says something moved.
 set -eu
 
-QUEUE_DB="${PRONIS_SENSES_QUEUE:-${HAI_SENSES_QUEUE:-$HOME/.local/state/hai-senses/queue.db}}"
-MARKER="${PRONIS_DREAM_GATE_MARKER:-${HAI_DREAM_GATE_MARKER:-$HOME/.local/state/hai-senses/dream_gate.marker}}"
+QUEUE_DB="${PRONIS_SENSES_QUEUE:-$HOME/.local/state/hai-senses/queue.db}"
+MARKER="${PRONIS_DREAM_GATE_MARKER:-$HOME/.local/state/hai-senses/dream_gate.marker}"
 
 if [ ! -f "$QUEUE_DB" ]; then
   echo '{"wakeAgent": false, "reason": "no queue db yet"}'

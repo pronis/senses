@@ -19,11 +19,11 @@ from senses.queue import SenseQueue
 ENDPOINT = "/v1/senses/event"
 HEALTH = "/healthz"
 
-log = logging.getLogger("hai_senses.ingest")
+log = logging.getLogger("senses.ingest")
 
 
 class _Handler(BaseHTTPRequestHandler):
-    server_version = "hai-senses/0.1"
+    server_version = "pronis-senses/0.1"
     protocol_version = "HTTP/1.1"
 
     @property

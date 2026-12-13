@@ -67,9 +67,9 @@ def test_no_store_at_all_is_still_fatal(tmp_path):
 def test_the_presented_token_names_its_principal():
     tokens = {GATEWAY: "g", SENSES: "n"}
 
-    assert principal({"x-hai-token": "n"}, tokens) == SENSES
+    assert principal({"x-pronis-token": "n"}, tokens) == SENSES
     assert principal({"authorization": "Bearer g"}, tokens) == GATEWAY
-    assert principal({"x-hai-token": "nope"}, tokens) is None
+    assert principal({"x-pronis-token": "nope"}, tokens) is None
     assert principal({"x-pronis-token": "n"}, tokens) == SENSES
 
 

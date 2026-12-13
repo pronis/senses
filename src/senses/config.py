@@ -9,7 +9,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from senses.auth import GATEWAY
-from senses.pronis_env import env_value
 
 DEFAULT_PORT = 18702
 DEFAULT_TOKEN_FILE = "~/.config/pronis/token"
@@ -19,7 +18,7 @@ DEFAULT_TOKEN_DIR = "~/.config/pronis/tokens"
 DEFAULT_QUEUE = "~/.local/state/hai-senses/queue.db"
 MAX_BODY_BYTES = 256 * 1024
 ALLOW_LAN_ENV = "PRONIS_SENSES_ALLOW_LAN"
-# Chat apps whose notification text never enters HAI OS (names as they send them over D-Bus,
+# Chat apps whose notification text never enters this box's memory (names as sent over D-Bus,
 # matched case-insensitively). Not checked against a live capture of each app.
 DEFAULT_MESSENGER_APPS = (
     "Signal", "WhatsApp", "whatsapp-for-linux", "ZapZap", "WasIstLos", "Telegram Desktop",
@@ -43,14 +42,14 @@ class Config:
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> Config:
         env = os.environ if env is None else env
-        token_file = Path(env_value(env, "PRONIS_TOKEN_FILE", DEFAULT_TOKEN_FILE)).expanduser()
-        token_dir = Path(env_value(env, "PRONIS_TOKEN_DIR", DEFAULT_TOKEN_DIR)).expanduser()
+        token_file = Path(env.get("PRONIS_TOKEN_FILE", DEFAULT_TOKEN_FILE)).expanduser()
+        token_dir = Path(env.get("PRONIS_TOKEN_DIR", DEFAULT_TOKEN_DIR)).expanduser()
         return cls(
             tokens=read_tokens(token_dir, token_file),
-            host=_validate_host(env_value(env, "PRONIS_SENSES_HOST", "127.0.0.1"), env),
-            port=int(env_value(env, "PRONIS_SENSES_PORT", DEFAULT_PORT)),
-            queue_path=env_value(env, "PRONIS_SENSES_QUEUE", DEFAULT_QUEUE),
-            messenger_apps=_split_apps(env_value(env, "PRONIS_SENSES_MESSENGER_APPS")),
+            host=_validate_host(env.get("PRONIS_SENSES_HOST", "127.0.0.1"), env),
+            port=int(env.get("PRONIS_SENSES_PORT", DEFAULT_PORT)),
+            queue_path=env.get("PRONIS_SENSES_QUEUE", DEFAULT_QUEUE),
+            messenger_apps=_split_apps(env.get("PRONIS_SENSES_MESSENGER_APPS")),
         )
 
 
@@ -62,7 +61,7 @@ def _split_apps(raw: str | None) -> tuple[str, ...]:
 
 def _validate_host(host: str, env: dict[str, str]) -> str:
     """Spec 2 rule 5: the door binds loopback only, unless the owner opts into LAN."""
-    if env_value(env, ALLOW_LAN_ENV) == "1":
+    if env.get(ALLOW_LAN_ENV) == "1":
         return host
     try:
         loopback = ipaddress.ip_address(host).is_loopback

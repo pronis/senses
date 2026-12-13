@@ -27,7 +27,6 @@ from pathlib import Path
 from typing import Any
 
 from senses import context_files
-from senses.pronis_env import env_value
 
 SOURCE = "machine"
 DEFAULT_POLL_S = 5.0
@@ -76,10 +75,10 @@ class Limits:
     def from_env(cls, env: Mapping[str, str] | None = None) -> Limits:
         e: Mapping[str, str] = os.environ if env is None else env
         return cls(
-            cpu_hot_c=int(env_value(e, "PRONIS_MACHINE_CPU_HOT_C", cls.cpu_hot_c)),
-            ram_high_pct=int(env_value(e, "PRONIS_MACHINE_RAM_HIGH_PCT", cls.ram_high_pct)),
+            cpu_hot_c=int(e.get("PRONIS_MACHINE_CPU_HOT_C", cls.cpu_hot_c)),
+            ram_high_pct=int(e.get("PRONIS_MACHINE_RAM_HIGH_PCT", cls.ram_high_pct)),
             battery_low_pct=int(
-                env_value(e, "PRONIS_MACHINE_BATTERY_LOW_PCT", cls.battery_low_pct)
+                e.get("PRONIS_MACHINE_BATTERY_LOW_PCT", cls.battery_low_pct)
             ),
         )
 
