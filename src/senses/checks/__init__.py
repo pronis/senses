@@ -71,6 +71,9 @@ class Context:
     vitals: Mapping[str, Any] = field(default_factory=dict)
     #: `past(metric, subject, hours)` -> [(wall time, value)], oldest first, off the history.
     past: Callable[[str, str, float], list[tuple[float, float]]] = lambda *_: []
+    #: This check's open alerts, by key: for how many seconds each has been open. What a check
+    #: counted itself is gone when the runner restarts; this is not.
+    standing: Mapping[str, float] = field(default_factory=dict)
     #: Seconds that only move forward, for a check that measures how long.
     now: float = 0.0
 

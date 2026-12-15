@@ -1,13 +1,26 @@
 """The machine adapter: its vitals keep flowing whatever the health checks beside them do."""
 
 import json
+import time
+from contextlib import closing
+from dataclasses import replace
 
 from conftest import TOKEN
 from support import running_ingest
 
 from adapters import machine
+from senses.checks import Check, Metric, Reading, Rule
 from senses.config import Config
 from senses.history import History
+
+
+class Full(Check):
+    id, title, interval_s = "full", "Full", 5
+    metrics = {"free": Metric("Free", "%")}
+    rules = (Rule("free", "Nearly full", "{free:.0f}% left", critical=5, below=True),)
+
+    def read(self, ctx):
+        return [Reading({"free": 1})]
 
 
 def box(root, ram_available):
@@ -51,23 +64,59 @@ def test_the_health_checks_run_on_the_vitals_the_adapter_read(tmp_path, monkeypa
     assert ticks == [{"ram_pct": 40}]
 
 
-def test_a_broken_history_is_tried_again_and_never_raises(tmp_path, monkeypatch, caplog):
-    clock = [100.0]
+def test_a_disk_already_full_at_the_start_is_still_told_and_written_down_later(
+    tmp_path, monkeypatch, caplog
+):
+    """With no room for the history there was no runner, so no check and no notice at all."""
+    clock, sent = [100.0], []
     monkeypatch.setattr(machine.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(machine.Runner, "tick", lambda self, vitals: None)
-    (tmp_path / "state").mkdir()
-    (tmp_path / "state/health.db").write_text("not a database, and long enough to be read as one")
-    health = machine.Health(config(tmp_path))
-    health.tick({})
-    health.tick({})
-    assert caplog.text.count("health checks stopped") == 1
-    assert (tmp_path / "state/health.db").read_text().startswith("not a database")
+    monkeypatch.setattr(machine.checks, "core", lambda: [Full()])
+    monkeypatch.setattr(machine, "notice", lambda program, alert: sent.append(alert["key"]) or True)
+    file = tmp_path / "state/health.db"
+    file.parent.mkdir()
+    file.write_text("not a database, and long enough to be read as one")
+    health = machine.Health(replace(config(tmp_path), notify=("say",)))
 
-    (tmp_path / "state/health.db").unlink()
-    clock[0] += 61
-    health.tick({})
-    assert health._runner is not None
-    History(tmp_path / "state/health.db").close()
+    def ticks(count):
+        for _ in range(count):
+            clock[0] += 5
+            health.tick({})
+            time.sleep(0.02)  # the check reads in a thread of its own
+
+    ticks(5)
+    assert sent == ["full"]
+    assert caplog.text.count("health history cannot be opened") == 1
+    assert file.read_text().startswith("not a database")
+
+    file.unlink()
+    ticks(20)
+    with closing(History(file)) as history:
+        (stored,) = history.alerts()
+        assert (stored["key"], stored["resolved_at"]) == ("full", None)
+        assert history.checks()[0] is not None
+    assert sent == ["full"]
+
+
+def test_the_file_found_again_keeps_one_row_per_alert(tmp_path):
+    """The file can hold alerts from before: the one still standing goes on, the other ends."""
+    file = tmp_path / "health.db"
+
+    def runner(history):
+        return machine.Runner([Full()], history, tmp_path / "none.json", start=lambda job: job())
+
+    with closing(History(file)) as history:
+        runner(history).tick({}, now=0, at=1000)
+        (before,) = history.alerts()
+        history.save_alert({**before, "id": None, "key": "gone"})
+    adrift = runner(History(":memory:"))
+    adrift.tick({}, now=100, at=2000)
+    with closing(History(file)) as history:
+        adrift.move(history, at=2100)
+        adrift.tick({}, now=200, at=2100)
+        rows = {alert["key"]: alert for alert in history.alerts()}
+        assert len(history.alerts()) == 2
+        assert (rows["full"]["id"], rows["full"]["resolved_at"]) == (before["id"], None)
+        assert rows["gone"]["resolved_at"] == 2100
 
 
 def alert(**given):

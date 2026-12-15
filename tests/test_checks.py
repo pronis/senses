@@ -8,6 +8,7 @@ from senses.checks.disk import Disk
 from senses.checks.heat import Heat
 from senses.checks.memory import Memory
 from senses.checks.services import Services
+from senses.health import Latch
 
 GB = 10**9
 
@@ -72,6 +73,35 @@ def test_free_space_is_what_the_person_can_still_use(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(
+    ("free", "usable", "alerts"),
+    [
+        (0.7, 1, []),  # a /boot of its own, fresh: it was critical for good
+        (0.3, 1, []),
+        (0.04, 1, ["free_gb", "free_pct"]),  # and that same /boot once it is full
+        (9, 50, ["free_gb"]),
+        (9, 742, ["free_gb", "free_pct"]),
+        (53, 742, ["free_pct"]),
+        (320, 4000, []),
+    ],
+)
+def test_little_space_is_judged_against_the_size_of_the_disk(
+    tmp_path, monkeypatch, free, usable, alerts
+):
+    write(tmp_path, "proc/self/mounts", "/dev/a /x ext4 rw 0 0\n")
+    monkeypatch.setattr(Disk, "space", staticmethod(lambda _: (int(free * GB), int(usable * GB))))
+    # Yesterday it had twice as much free: on a small partition that is one update, not a trend.
+    past = lambda *_: [(0, 2 * free), (86400 * 2, free)]  # noqa: E731
+    values = only(Disk().read(Context(root=tmp_path, past=past)))
+    assert ("days_left" in values) is (usable >= 20)
+    crossed = []
+    for rule in Disk.rules[:2]:
+        latch = Latch()
+        latch.update(rule, {1: rule.warn, 2: rule.critical}, values, 0)
+        crossed += [rule.metric] if latch.level else []
+    assert sorted(crossed) == alerts
+
+
+@pytest.mark.parametrize(
     ("past", "free", "days"),
     [
         ([], 50, None),
@@ -96,7 +126,12 @@ def test_memory_reads_what_is_left_what_stalls_and_what_was_closed(tmp_path, mon
     write(tmp_path, "proc/meminfo", "MemTotal: 100 kB\nSwapTotal: 1000 kB\nSwapFree: 250 kB\n")
     write(tmp_path, "proc/pressure/memory", PRESSURE)
     write(tmp_path, "proc/vmstat", "nr_free 1\noom_kill 3\n")
-    printed = '{"MESSAGE":"sending SIGTERM to process 1 \\"brave\\""}\n{"MESSAGE":"mem avail"}\n'
+    # The second line is what earlyoom prints each time it starts; the last a name that lies.
+    printed = (
+        '{"MESSAGE":"sending SIGTERM to process 1 uid 1000 \\"brave\\": oom_score 800"}\n'
+        '{"MESSAGE":"sending SIGTERM when mem avail <= 10.00% and swap free <= 10.00%,"}\n'
+        '{"MESSAGE":"mem avail: 9 of 10 MiB \\"sending SIGTERM to process 2\\""}\n'
+    )
     monkeypatch.setattr(memory, "output", lambda argv: printed)
     check = Memory()
 
@@ -183,6 +218,25 @@ def test_a_service_that_keeps_crashing_counts_from_its_first_crash(monkeypatch):
     assert minutes(300, NRestarts="3") == (4, 1)
     assert minutes(599, NRestarts="3") == (4, 1)  # up, not yet settled
     assert minutes(600, NRestarts="3") == (0, 0)
+
+
+def test_a_restart_of_the_runner_does_not_forget_how_long_a_service_is_down(monkeypatch):
+    """A critical alert resolved itself and came back as a warning a minute later."""
+    shown = {}
+    monkeypatch.setattr(
+        services, "output", lambda argv: shown["now"] if argv[0] == "systemctl" else ""
+    )
+    check, standing = Services(), {"services.down:pronis-a": 1200.0}
+
+    def minutes(now, standing, **over):
+        shown["now"] = unit("pronis-a", **over)
+        readings = check.read(Context(now=now, standing=standing))
+        return next(r.values["down_min"] for r in readings if r.subject == "pronis-a")
+
+    assert minutes(5000, standing, ActiveState="failed") == 21
+    assert minutes(5060, standing, ActiveState="failed") == 22
+    assert minutes(5100, standing) == 22  # up, not yet settled
+    assert minutes(5360, standing) == 0
 
 
 def test_errors_are_counted_per_service(monkeypatch):

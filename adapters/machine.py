@@ -27,6 +27,7 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Mapping
+from contextlib import suppress
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
@@ -283,18 +284,34 @@ class Health:
         self._config = config
         self._runner: Runner | None = None
         self._retry_at = float("-inf")
+        self._adrift, self._file_at = False, 0.0
+
+    def _open(self) -> Runner:
+        """On the history file, or in memory until it opens: a disk too full for the file is
+        the one thing that must not go untold."""
+        program = self._config.notify
+        runner = partial(Runner, checks.core(), settings_file=Path(self._config.settings_path),
+                         notify=partial(notice, program) if program else None)  # fmt: skip
+        try:
+            opened = runner(history=History(self._config.health_path))
+            self._adrift = False
+        except (OSError, sqlite3.Error) as exc:
+            log.warning("health history cannot be opened, kept in memory until it can: %s", exc)
+            opened = runner(history=History(":memory:"))
+            self._adrift, self._file_at = True, time.monotonic() + self.RETRY_S
+        return opened
 
     def tick(self, vitals: dict[str, Any]) -> None:
         if time.monotonic() < self._retry_at:
             return
         try:
             if self._runner is None:
-                program = self._config.notify
-                self._runner = Runner(
-                    checks.core(), History(self._config.health_path),
-                    Path(self._config.settings_path),
-                    notify=partial(notice, program) if program else None,
-                )  # fmt: skip
+                self._runner = self._open()
+            elif self._adrift and time.monotonic() >= self._file_at:
+                self._file_at = time.monotonic() + self.RETRY_S
+                with suppress(OSError, sqlite3.Error):
+                    self._runner.move(History(self._config.health_path))
+                    self._adrift = False
             self._runner.tick(vitals)
         except Exception as exc:  # noqa: BLE001 - see the class
             log.warning("health checks stopped, trying again in a minute: %s", exc,

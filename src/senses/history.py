@@ -166,14 +166,14 @@ class History:
         )
         return [{**json.loads(row["doc"]), "id": row["id"]} for row in rows]
 
-    def last_notices(self) -> dict[str, tuple[float, int]]:
-        """When each alert last notified, and at which level, whatever became of it since."""
+    def last_notices(self) -> dict[str, tuple[float, int, float | None]]:
+        """When each alert last notified, at which level, and when it was over, if it is."""
         rows = self._db.execute(
             "SELECT doc FROM alerts WHERE id IN (SELECT max(id) FROM alerts GROUP BY key)"
         )
         docs = [json.loads(row["doc"]) for row in rows]
         return {
-            doc["key"]: (doc["notified_at"], doc["notified_level"])
+            doc["key"]: (doc["notified_at"], doc["notified_level"], doc["resolved_at"])
             for doc in docs if doc["notified_at"] is not None
         }  # fmt: skip
 

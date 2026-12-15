@@ -78,6 +78,22 @@ def line(entry: Mapping[str, Any], metric: str, level: str, default: float | Non
     return default if default is None or not _number(value) else value
 
 
+def as_left(docs: list[dict[str, Any]]) -> dict[str, Any]:
+    """The settings the runner went by, read back from what it wrote of each check."""
+    return {
+        "checks": {
+            doc["id"]: {
+                "on": doc["on"], "tell": doc["tell"],
+                "limits": {
+                    rule["metric"]: {level: rule[level] for level in ("warn", "critical")}
+                    for rule in doc["rules"]
+                },
+            }
+            for doc in docs
+        }
+    }  # fmt: skip
+
+
 def change(file: Path, checks: list[dict[str, Any]], asked: Any) -> None:
     """One change from the panel: a check switched on or off, its limits moved, or `tell`
     switched for a check that a terminal tab can be the cause of.

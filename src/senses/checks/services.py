@@ -52,7 +52,8 @@ class Services(Check):
         readings, down = [], 0
         for unit in units(shown):
             name = unit["Id"]
-            minutes = self._down_for(name, unit, ctx.now)
+            open_s = ctx.standing.get(f"{self.id}.down:{name.removesuffix('.service')}")
+            minutes = self._down_for(name, unit, ctx.now, open_s)
             down += minutes > 0
             values = {"down_min": minutes}
             if logged is not None:
@@ -60,7 +61,12 @@ class Services(Check):
             readings.append(Reading(values, subject=name.removesuffix(".service")))
         return [*readings, Reading({"down": down})]
 
-    def _down_for(self, name: str, unit: dict[str, str], now: float) -> float:
+    def _down_for(
+        self, name: str, unit: dict[str, str], now: float, open_s: float | None
+    ) -> float:
+        if open_s is not None and name not in self._trouble:
+            # The runner was restarted; the alert opened after a minute of this trouble.
+            self._trouble[name] = (now - open_s - 60, now)
         restarts = int(unit.get("NRestarts") or 0)
         again = restarts > self._restarts.get(name, restarts)
         self._restarts[name] = restarts

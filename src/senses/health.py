@@ -13,6 +13,7 @@ import sqlite3
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,9 @@ from senses.history import DAY_S, History, metric_name
 SAVE_S = 15.0
 #: A notice that could not be sent is tried again this much later.
 RETRY_S = 60.0
+#: An alert back sooner than this is the same trouble, and keeps its reminder's wait; after
+#: that long a quiet it is a new one.
+AGAIN_S = 3600.0
 #: The runner writes every 15 s; a copy older than this means it is not running.
 STALE_S = 60.0
 #: `also` lets go this far past its line, so the pair does not flap on the second number.
@@ -117,7 +121,6 @@ class Runner:
         self._watches = {check.id: Watch(check) for check in checks}
         self._history = history
         self._settings_file = settings_file
-        self._settings: dict[str, Any] = {}
         self._root = root
         self._notify = notify
         self._start = start
@@ -130,6 +133,10 @@ class Runner:
         self._complaints: dict[str, float] = {}
         self._alerts: dict[str, dict[str, Any]] = {}
         self._dirty: set[str] = set()
+        #: Alerts that are over, until that is written.
+        self._closing: list[dict[str, Any]] = []
+        # What the runner before went by, for when the file is damaged by now.
+        self._settings = settings.as_left(history.checks()[1])
         self._notices = history.last_notices()
         for alert in history.alerts(open_only=True, limit=10_000):
             self._alerts[alert["key"]] = alert
@@ -146,6 +153,18 @@ class Runner:
                 latch.raised.add(line)
             watch.latches[metric, alert["subject"]] = latch
 
+    def move(self, history: History, at: float | None = None) -> None:
+        """Onto a history that could not be opened before: the alerts standing now go on in
+        their rows there, and one it still holds open that no longer stands is over."""
+        at = time.time() if at is None else at
+        before = {alert["key"]: alert for alert in history.alerts(open_only=True, limit=10_000)}
+        for key, alert in self._alerts.items():
+            alert["id"] = before.pop(key, {"id": None})["id"]
+            self._dirty.add(key)
+        self._closing += [{**alert, "resolved_at": at} for alert in before.values()]
+        self._history.close()
+        self._history = history
+
     # -- one tick ----------------------------------------------------------------------------
 
     def tick(
@@ -155,7 +174,7 @@ class Runner:
         at = time.time() if at is None else at
         self._read_settings(now)
         for watch in self._watches.values():
-            self._drive(watch, vitals, now)
+            self._drive(watch, vitals, now, at)
         while not self._answers.empty():
             self._take(*self._answers.get(), now, at)
         changed = self._judge(at)
@@ -169,7 +188,7 @@ class Runner:
             # The last good settings stay in force; the panel shows the same sentence.
             self._complain("settings", now, "%s; keeping the settings read before", exc)
 
-    def _drive(self, watch: Watch, vitals: Mapping[str, Any], now: float) -> None:
+    def _drive(self, watch: Watch, vitals: Mapping[str, Any], now: float, at: float) -> None:
         check = watch.check
         watch.on = settings.of(self._settings, check.id).get("on", check.on_by_default) is True
         if not watch.on:
@@ -184,7 +203,12 @@ class Runner:
         if now < watch.due:
             return
         watch.started, watch.due = now, now + check.interval_s
-        ctx = Context(root=self._root, vitals=dict(vitals), past=self._past(check.id), now=now)
+        standing = {
+            key: at - alert["opened_at"]
+            for key, alert in self._alerts.items() if alert["check"] == check.id
+        }  # fmt: skip
+        ctx = Context(root=self._root, vitals=dict(vitals), past=self._past(check.id),
+                      standing=standing, now=now)  # fmt: skip
 
         def job() -> None:
             try:
@@ -199,13 +223,14 @@ class Runner:
         path = self._history.path
 
         def past(metric: str, subject: str, hours: float) -> list[tuple[float, float]]:
-            # Called from the check's own thread, so on a connection of its own.
-            history = History(path)
+            # Called from the check's own thread, so on a connection of its own. A disk too
+            # full to open it on is no reason to lose the reading that says so.
             try:
-                since = time.time() - hours * 3600
-                return history.series(metric_name(check, metric, subject), since)
-            finally:
-                history.close()
+                with closing(History(path)) as history:
+                    since = time.time() - hours * 3600
+                    return history.series(metric_name(check, metric, subject), since)
+            except (OSError, sqlite3.Error):
+                return []
 
         return past
 
@@ -220,7 +245,11 @@ class Runner:
             watch.error = f"{type(answer).__name__}: {answer}"
             self._complain(name, now, "check %s failed: %s", name, watch.error)
             return
-        if not answer:
+        rules = watch.check.rules
+        if not answer or (
+            rules and not any(rule.metric in r.values for rule in rules for r in answer)
+        ):
+            # Also when only numbers no line is held for came back: "fine" would be a guess.
             watch.error = "not available on this computer"
             return
         watch.error, watch.at, watch.readings = "", at, answer
@@ -265,14 +294,18 @@ class Runner:
         for key in [key for key in self._alerts if key not in standing]:
             alert = self._alerts.pop(key)
             alert["resolved_at"] = at
-            self._save_alert(alert)
+            if key in self._notices:
+                self._notices[key] = (*self._notices[key][:2], at)
+            self._closing.append(alert)
             changed = True
         for key, (watch, subject, fired) in standing.items():
             fired.sort(key=lambda pair: -pair[0])
             level, top = fired[0]
             alert = self._alerts.get(key)
             if alert is None:
-                last = self._notices.get(key, (None, 0))
+                last = self._notices.get(key, (None, 0, None))
+                if last[2] is not None and at - last[2] >= AGAIN_S:
+                    last = (None, 0, None)
                 alert = self._alerts[key] = {
                     "id": None, "key": key, "check": watch.check.id, "subject": subject,
                     "level": 0, "opened_at": at, "critical_at": None, "resolved_at": None,
@@ -313,7 +346,7 @@ class Runner:
                 self._retry[key] = at + RETRY_S
                 continue
             alert["notified_at"], alert["notified_level"] = at, alert["level"]
-            self._notices[key] = (at, alert["level"])
+            self._notices[key] = (at, alert["level"], None)
             self._dirty.add(key)
 
     # -- what is written ---------------------------------------------------------------------
@@ -328,21 +361,27 @@ class Runner:
         self._minute = minute
         if changed or now - self._saved >= SAVE_S:
             self._saved = now
-            for key in self._dirty & self._alerts.keys():
-                self._save_alert(self._alerts[key])
-            self._dirty.clear()
+            # What could not be written is tried again. The ended ones go first: one that is
+            # back opens a row of its own, and a key has one open row at a time.
+            self._closing = [alert for alert in self._closing if not self._save_alert(alert)]
+            self._dirty = {
+                key for key in self._dirty & self._alerts.keys()
+                if not self._save_alert(self._alerts[key])
+            }  # fmt: skip
             watches = enumerate(self._watches.values())
             docs = {watch.check.id: self._doc(watch, order) for order, watch in watches}
             self._write(lambda: self._history.save_checks(at, docs))
 
-    def _save_alert(self, alert: dict[str, Any]) -> None:
-        self._write(lambda: self._history.save_alert(alert))
+    def _save_alert(self, alert: dict[str, Any]) -> bool:
+        return self._write(lambda: self._history.save_alert(alert))
 
-    def _write(self, write: Callable[[], None]) -> None:
+    def _write(self, write: Callable[[], None]) -> bool:
         try:
             write()
+            return True
         except sqlite3.Error as exc:
             self._complain("history", time.monotonic(), "health history not written: %s", exc)
+            return False
 
     def _complain(self, about: str, now: float, message: str, *args: object) -> None:
         """Once an hour per subject: a check that breaks every 5 s is one line, not 17,000."""

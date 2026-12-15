@@ -127,6 +127,27 @@ def test_a_persisting_alert_reminds_and_a_returning_one_does_not_nag(box, space)
     assert len(box.sent) == 2
 
 
+def test_an_alert_back_after_an_hour_of_quiet_is_a_new_one_and_says_so(box, space):
+    """A second program closed to free memory, three hours after the first, was never told."""
+    space.rules = (replace(space.rules[0], remind_s=86400),)
+    for restart in (False, True):
+        before = len(box.sent)
+        space.now = {"/": {"free": 8}}
+        box.tick()
+        space.now = {"/": {"free": 50}}
+        box.tick()
+        if restart:
+            box.history.close()
+            box.boot()
+        box.tick(3600)
+        space.now = {"/": {"free": 8}}
+        box.tick()
+        space.now = {"/": {"free": 50}}
+        box.tick()
+        assert len(box.sent) == before + 2, restart
+        box.tick(3600)
+
+
 def test_a_notice_that_could_not_go_out_is_tried_again(box, space):
     space.now, box.works = {"/": {"free": 8}}, False
     box.tick()
@@ -218,6 +239,72 @@ def test_a_torn_settings_file_is_reported_and_the_last_good_one_stays_in_force(b
     box.tick()
     assert len(box.history.alerts(open_only=True)) == 1
     assert "not valid JSON" in box.view()["settings_error"]
+
+
+def test_a_restart_beside_a_torn_settings_file_keeps_what_the_person_set(tmp_path, space):
+    """The shipped defaults came back: a check switched off was on again."""
+
+    class Other(Space):
+        id = "other"
+
+    box = Box(tmp_path, space, Other())
+    box.file.write_text(json.dumps({"checks": {
+        "space": {"tell": True, "limits": {"free": {"warn": 40}}}, "other": {"on": False},
+    }}))  # fmt: skip
+    space.now = {"/": {"free": 50}}
+    box.tick()
+    box.history.close()
+    box.file.write_text('{"checks": {"sp')
+    box.boot()
+    space.now = {"/": {"free": 30}}
+    box.tick(20)
+    assert box.states() == {"space": "warn", "other": "off"}
+    assert box.view()["checks"][0]["tell"] is True
+    box.file.unlink()  # no file is a person who set nothing
+    box.tick(20)
+    assert box.states()["other"] == "ok"
+
+
+def test_an_alert_whose_end_could_not_be_written_is_closed_later_and_can_come_back(
+    box, space, monkeypatch
+):
+    import sqlite3
+
+    def locked(*_):
+        raise sqlite3.OperationalError("database is locked")
+
+    space.now = {"/": {"free": 8}}
+    box.tick()
+    space.now = {"/": {"free": 50}}
+    with monkeypatch.context() as broken:
+        broken.setattr(box.history, "save_alert", locked)
+        box.tick()
+        space.now = {"/": {"free": 4}}
+        box.tick()
+    box.tick(20)
+    assert [(a["state"], a["level"]) for a in box.view()["alerts"]] == [
+        ("open", CRITICAL), ("resolved", WARN),
+    ]  # fmt: skip
+
+
+def test_numbers_with_no_line_among_them_are_not_a_check_that_is_fine(box, space):
+    """Heat on a computer with no sensor still reads the load, and said "fine" for it."""
+    space.now = {"/": {"other": 3.0}}
+    box.tick()
+    (check,) = box.view()["checks"]
+    assert (check["state"], check["error"]) == (
+        "unavailable", "not available on this computer",
+    )  # fmt: skip
+
+
+def test_a_check_still_reads_when_the_history_cannot_be_opened(box, monkeypatch):
+    import sqlite3
+
+    def full(*_):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(health, "History", full)
+    assert box.runner._past("space")("free", "/", 72) == []
 
 
 def test_the_alert_is_raised_even_when_the_history_cannot_be_written(box, space, monkeypatch):

@@ -15,6 +15,11 @@ TREND_MIN_S, TREND_HOURS = DAY_S, 72.0
 NEVER_DAYS = 365.0
 #: A large disk at 8% free still has plenty: no line below counts above this much free space.
 PLENTY_GB = 100.0
+#: And a small partition (a /boot of its own) is not nearly full for being small: the line in
+#: GB counts only below this share free.
+ROOMY_PCT = 20.0
+#: On a partition smaller than this, one update is a fifth of it: a step, not a rate.
+TREND_LEAST_GB = 20.0
 
 
 def mounts(root) -> list[str]:
@@ -58,7 +63,8 @@ class Disk(Check):
         ),
         Rule(
             "free_gb", "Disk nearly full", "{free_gb:.0f} GB free on {subject}",
-            critical=10, below=True, margin=2, remind_s=24 * 3600,
+            critical=10, below=True, margin=2, also=("free_pct", ROOMY_PCT),
+            remind_s=24 * 3600,
         ),
         Rule(
             "days_left", "Disk filling up",
@@ -74,9 +80,10 @@ class Disk(Check):
                 continue
             free, usable = space
             values = {"free_pct": 100 * free / usable, "free_gb": free / GB}
-            days = days_left(ctx.past("free_gb", point, TREND_HOURS), free / GB)
-            if days is not None:
-                values["days_left"] = days
+            if usable >= TREND_LEAST_GB * GB:
+                days = days_left(ctx.past("free_gb", point, TREND_HOURS), free / GB)
+                if days is not None:
+                    values["days_left"] = days
             yield Reading(values, subject=point)
         if (celsius := drive_temperature(ctx.root)) is not None:
             yield Reading({"drive_c": celsius}, subject="NVMe drive")

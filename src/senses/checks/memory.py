@@ -4,11 +4,15 @@ it, and whether something was closed to make room."""
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Iterable
 
 from senses.checks import Check, Context, Every, Metric, Reading, Rule, output
 
 KILL_WINDOW_MIN = 10
+#: At the start of the message: earlyoom also says "sending SIGTERM when" each time it starts,
+#: and a program's own name comes later in the line.
+KILL = re.compile(r'"MESSAGE"\s*:\s*"sending SIG[A-Z]+ to process \d')
 
 
 class Memory(Check):
@@ -107,4 +111,4 @@ def earlyoom_kills() -> int | None:
         ["journalctl", "-u", "earlyoom", "--since", f"-{KILL_WINDOW_MIN}min", "--no-pager",
          "-q", "-o", "json", "--output-fields=MESSAGE"]
     )  # fmt: skip
-    return None if lines is None else lines.count("sending SIG")
+    return None if lines is None else len(KILL.findall(lines))
