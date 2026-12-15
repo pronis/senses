@@ -365,7 +365,7 @@ class Runner:
         return {
             "id": check.id, "title": check.title, "about": check.about, "order": order,
             "on": watch.on, "state": state, "error": watch.error, "at": watch.at,
-            "interval_s": check.interval_s,
+            "interval_s": check.interval_s, "blames": check.blames, "tell": settings.tell(entry),
             "metrics": {
                 name: {"label": m.label, "unit": m.unit, "keep": m.keep}
                 for name, m in check.metrics.items()
@@ -455,6 +455,7 @@ def _as_set(checks: list[dict[str, Any]], data: Mapping[str, Any]) -> None:
         on = entry.get("on", check["on"]) is True
         if on != check["on"]:
             check.update(on=on, state="waiting" if on else "off", error="", readings=[])
+        check["tell"] = settings.tell(entry)
         for rule in check["rules"]:
             for level, default in rule["default"].items():
                 rule[level] = settings.line(entry, rule["metric"], level, default)

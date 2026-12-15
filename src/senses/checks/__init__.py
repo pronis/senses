@@ -85,6 +85,9 @@ class Check:
     interval_s: float = 60.0
     timeout_s: float = 20.0
     on_by_default: bool = True
+    #: What an agent's terminal tab can be using too much of when this check alerts: "memory",
+    #: "cpu", or "" when no tab is the cause. The cockpit finds the tab; nothing here does.
+    blames: str = ""
     metrics: Mapping[str, Metric] = {}
     rules: Sequence[Rule] = ()
 

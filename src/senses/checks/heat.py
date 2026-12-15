@@ -13,6 +13,7 @@ class Heat(Check):
     title = "Heat"
     about = "The processor's temperature and load. The NVIDIA card is not read: asking wakes it."
     interval_s = 5.0
+    blames = "cpu"
     metrics = {
         "cpu_c": Metric("Processor", "°C"),
         "cpu_pct": Metric("Processor load", "%"),

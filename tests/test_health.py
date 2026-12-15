@@ -333,7 +333,7 @@ def test_the_view_carries_each_line_and_its_normal(box):
 
 RULES = [{"metric": "free", "below": True, "default": {"warn": 10, "critical": 5}},
          {"metric": "hot", "below": False, "default": {"warn": None, "critical": 95}}]  # fmt: skip
-DOCS = [{"id": "space", "rules": RULES}]
+DOCS = [{"id": "space", "rules": RULES}, {"id": "ram", "rules": [], "blames": "memory"}]
 
 
 def test_a_change_keeps_everything_else_in_the_file(tmp_path):
@@ -366,12 +366,30 @@ def test_a_change_keeps_everything_else_in_the_file(tmp_path):
      {"check": "space", "limits": {"free": {"warn": float("nan")}}},
      {"check": "space", "limits": {"free": {"warn": -1}}},
      {"check": "space", "limits": {"free": {}}},
-     {"check": "space", "limits": {"free": {"warn": 3}}}],
+     {"check": "space", "limits": {"free": {"warn": 3}}},
+     {"check": "space", "tell": True}, {"check": "ram", "tell": "yes"}],
 )  # fmt: skip
 def test_a_change_the_check_has_no_place_for_is_refused_and_writes_nothing(tmp_path, asked):
     with pytest.raises(settings.InvalidChange):
         settings.change(tmp_path / "senses.json", DOCS, asked)
     assert list(tmp_path.iterdir()) == []
+
+
+def test_telling_a_session_is_off_until_the_person_switches_it_on(tmp_path, space):
+    """Only for a check a session can be the cause of, and never read from a torn value."""
+    space.blames = "memory"
+    box = Box(tmp_path, space)
+    box.tick()
+    (doc,) = box.view()["checks"]
+    assert (doc["blames"], doc["tell"]) == ("memory", False)
+
+    settings.change(box.file, [doc], {"check": "space", "tell": True})
+    assert box.view()["checks"][0]["tell"] is True  # before the runner's next tick
+    box.tick(20)
+    assert box.view()["checks"][0]["tell"] is True
+
+    box.file.write_text('{"checks": {"space": {"tell": "true"}}}')
+    assert box.view()["checks"][0]["tell"] is False
 
 
 # -- the door ------------------------------------------------------------------------------------

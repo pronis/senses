@@ -19,6 +19,7 @@ class Memory(Check):
         "memory, and programs closed to free some."
     )
     interval_s = 5.0
+    blames = "memory"
     metrics = {
         "free_pct": Metric("RAM available", "%"),
         "swap_free_pct": Metric("Swap free", "%"),

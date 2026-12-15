@@ -48,6 +48,11 @@ tmpfs /tmp tmpfs rw 0 0
 """
 
 
+def test_only_memory_and_heat_can_be_a_sessions_doing():
+    blamed = {check.id: check.blames for check in checks.core()}
+    assert blamed == {"disk": "", "memory": "memory", "heat": "cpu", "services": ""}
+
+
 def test_only_real_disks_are_listed_and_each_once(tmp_path):
     write(tmp_path, "proc/self/mounts", MOUNTS)
     assert disk.mounts(tmp_path) == ["/", "/home/my files"]

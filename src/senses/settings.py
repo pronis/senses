@@ -63,6 +63,12 @@ def of(data: Mapping[str, Any], check: str) -> dict[str, Any]:
     return entry if isinstance(entry, dict) else {}
 
 
+def tell(entry: Mapping[str, Any]) -> bool:
+    """Whether the cockpit may send the terminal tab at fault a message by itself. Off unless
+    this computer's file says `true`."""
+    return entry.get("tell") is True
+
+
 def line(entry: Mapping[str, Any], metric: str, level: str, default: float | None) -> float | None:
     """A limit as this computer set it, else the check's own. Only a line the check has can be
     moved, and a value that is not a number leaves it where it was."""
@@ -73,12 +79,13 @@ def line(entry: Mapping[str, Any], metric: str, level: str, default: float | Non
 
 
 def change(file: Path, checks: list[dict[str, Any]], asked: Any) -> None:
-    """One change from the panel: a check switched on or off, or its limits moved.
+    """One change from the panel: a check switched on or off, its limits moved, or `tell`
+    switched for a check that a terminal tab can be the cause of.
 
     `checks` is the runner's own list, so only a check that exists, and only a line it has,
     can be named: the panel can never add a check or a command through here."""
-    if not isinstance(asked, dict) or set(asked) - {"check", "on", "limits"}:
-        raise InvalidChange("send a `check` with `on`, `limits` or both")
+    if not isinstance(asked, dict) or set(asked) - {"check", "on", "limits", "tell"}:
+        raise InvalidChange("send a `check` with `on`, `limits` or `tell`")
     doc = next((doc for doc in checks if doc["id"] == asked.get("check")), None)
     if doc is None:
         raise InvalidChange("no such check")
@@ -88,6 +95,10 @@ def change(file: Path, checks: list[dict[str, Any]], asked: Any) -> None:
         if not isinstance(asked["on"], bool):
             raise InvalidChange("`on` is true or false")
         entry["on"] = asked["on"]
+    if "tell" in asked:
+        if not isinstance(asked["tell"], bool) or not doc.get("blames"):
+            raise InvalidChange("`tell` is true or false, for a check a terminal can cause")
+        entry["tell"] = asked["tell"]
     if "limits" in asked:
         entry["limits"] = _limits(doc["rules"], entry.get("limits"), asked["limits"])
         if not entry["limits"]:

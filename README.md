@@ -65,6 +65,8 @@ An alert clears once its number is back past the line by a margin. It is notifie
 
 An alert is shown as a notice by the program in `PRONIS_SENSES_NOTIFY` (the composition's unit names its `machine/notify.py`); without one, alerts are only in the panel.
 
+`memory` and `heat` name what a terminal tab can be using too much of (`blames`). The cockpit finds the tab and, only where `"tell": true` is set for that check, sends it a message by itself. This service only keeps the switch, which is off by default.
+
 Settings are in `~/.config/pronis/senses.json` (`PRONIS_SENSES_SETTINGS`), read at every poll: `{"checks": {"disk": {"on": true, "limits": {"free_pct": {"warn": 8}}}}}`. A file that is not valid JSON is reported in the panel and never written over; the settings read before it stay in force.
 
 The history is `~/.local/state/pronis/senses/health.db` (`PRONIS_SENSES_HEALTH`), on this computer only: one row a minute for 14 days, hourly means for a year. Normal is the median and spread for the same hour of the same kind of day (weekday or weekend) over eight weeks, and is marked as learning until 14 days are in.
@@ -72,7 +74,7 @@ The history is `~/.local/state/pronis/senses/health.db` (`PRONIS_SENSES_HEALTH`)
 Three routes on the door serve the cockpit's panel, and only the `surface` token opens them (the shared token on a box that has no per-caller tokens yet):
 
 - `GET /v1/senses/health`: every check with its numbers, lines, last 24 hours and normal, then the alerts.
-- `POST /v1/senses/health/settings` `{"check", "on", "limits"}`: switches a check or moves a line it already has. It cannot add a check or a command.
+- `POST /v1/senses/health/settings` `{"check", "on", "limits", "tell"}`: switches a check, moves a line it already has, or switches `tell`. It cannot add a check or a command.
 - `POST /v1/senses/health/alerts` `{"key", "action", "hours"}`: `snooze`, `expected` or `undo`, for an open alert.
 
 ## The channel bridge and triage (`bridge` extra)
