@@ -288,6 +288,22 @@ def test_a_vpn_used_every_day_is_usual_at_home_and_does_not_hide_a_hotspot(tmp_p
     assert wire.usual_place(tmp_path, default_route(tmp_path)) is False
 
 
+@pytest.mark.parametrize(("vpn_days", "usual"), [(5, False), (3, False), (6, True)])
+def test_a_vpn_for_part_of_the_day_leaves_home_the_usual_network(tmp_path, vpn_days, usual):
+    """Both were on as many days, so neither led, and nothing was ever compared or measured."""
+    write(tmp_path, "sys/class/net/tun0/flags", "0x10d1\n")
+    tunnel = "tun0\t00000000\t00000000\t0003\t0\t0\t50\t00000000\t0\t0\t0\n"
+    lived(days=vpn_days, place="tun0 d4:d8:53:8b:b5:55")
+    file = state_path("networks.json")
+    vpn = json.loads(file.read_text())
+    lived(days=5)
+    file.write_text(json.dumps({**json.loads(file.read_text()), **vpn}))
+    connected(tmp_path, ROUTES + tunnel)
+    assert wire.usual_place(tmp_path, default_route(tmp_path)) is usual
+    connected(tmp_path)
+    assert wire.usual_place(tmp_path, default_route(tmp_path)) is not usual
+
+
 def test_a_full_disk_does_not_stop_the_network_check(line, monkeypatch):
     def full(*_):
         raise OSError(28, "No space left on device")
@@ -478,7 +494,7 @@ def test_the_speed_is_measured_only_on_the_usual_network(tmp_path, server, monke
     with pytest.raises(RuntimeError, match="most days"):
         Speed().read(Context(root=tmp_path))
     state_path("networks.json").unlink()  # the first day: nothing says it is a hotspot
-    with pytest.raises(RuntimeError, match="3 days to learn"):
+    with pytest.raises(RuntimeError, match="for 3 days yet"):
         Speed().read(Context(root=tmp_path))
     assert server.asked == []
 

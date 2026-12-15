@@ -306,15 +306,14 @@ class Runner:
         if not answer or (rules and not judged and not watch.check.learns):
             # Also when only numbers no line is held for came back: "fine" would be a guess.
             watch.error = "not available on this computer"
-            answer = []
-        entry = settings.of(self._settings, name)
-        if not answer:
-            # Nothing to judge, but an alert does not outlive its figure here either.
-            for rule in rules:
+            # A check that answers without the figure ends its alert in time, as below. One with
+            # nothing at all to say could not ask, and the problem may well stand.
+            for rule in rules if answer else ():
                 for (metric, _), latch in watch.latches.items():
                     if metric == rule.metric:
-                        latch.update(rule, self._lines(entry, rule), {}, began)
+                        latch.update(rule, {}, {}, began)
             return
+        entry = settings.of(self._settings, name)
         watch.error, watch.at, watch.readings = "", at, answer
         for rule in watch.check.rules:
             lines = self._lines(entry, rule)

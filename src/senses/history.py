@@ -56,8 +56,9 @@ class History:
         self._db = sqlite3.connect(self.path, timeout=5, check_same_thread=False)
         # Checks of this computer's own are in here as they were written, a token in an address
         # included. Before WAL: its files take this one's permissions.
-        with contextlib.suppress(FileNotFoundError):  # one kept in memory has no file
-            self.path.chmod(0o600)
+        for end in ("", "-wal", "-shm"):  # the last two may be left from before this did it
+            with contextlib.suppress(FileNotFoundError):  # one kept in memory has no file
+                Path(f"{self.path}{end}").chmod(0o600)
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA synchronous=NORMAL")

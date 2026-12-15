@@ -79,11 +79,19 @@ def usual_place(root: Path, route: Route | None) -> bool | None:
             settings.save(file, {name: sorted(seen) for name, seen in days.items() if seen})
         except OSError:
             pass  # a full disk is the disk check's to tell; this day is written once it can be
-    here = len(days[place])
-    others = max((len(seen) for name, seen in days.items() if name != place), default=0)
+    router = place.split()[-1]
+    routers: dict[str, set[str]] = {}
+    for name, seen in days.items():
+        routers.setdefault(name.split()[-1], set()).update(seen)
+    here = len(routers.pop(router))
+    others = max(map(len, routers.values()), default=0)
     if here == others or max(here, others) < LEAST_DAYS:
         return None
-    return here > others
+    # At home with a VPN is not like home without: the one used most is the usual, and on as many
+    # days the one without. Not by today, or it would change with which came first.
+    ways = [name for name in days if name.split()[-1] == router]
+    most = max(ways, key=lambda name: (len(days[name] - {today}), -len(name)))
+    return here > others and place == most
 
 
 def _place(root: Path, route: Route) -> str | None:

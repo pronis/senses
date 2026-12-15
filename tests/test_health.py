@@ -344,8 +344,21 @@ def test_an_alert_ends_also_when_only_numbers_without_a_line_still_come(box, spa
     assert box.view()["alerts"][0]["state"] == "resolved"
 
 
+def test_an_alert_stands_while_the_check_cannot_ask(box, space):
+    """systemctl that does not answer says nothing about the service that was down."""
+    space.now = {"/": {"free": 4}}
+    box.tick()
+    space.now = {}
+    for _ in range(60):
+        box.tick()
+    assert [alert["state"] for alert in box.view()["alerts"]] == ["open"]
+
+
 def test_the_history_is_for_its_owner_alone(tmp_path):
-    (tmp_path / "health.db").touch(mode=0o644)  # as an earlier version left it
+    before = History(tmp_path / "health.db")  # an earlier version's, killed while it was open
+    before.act("disk", 1)
+    for file in tmp_path.glob("health.db*"):
+        file.chmod(0o644)
     history = History(tmp_path / "health.db")
     history.act("disk", 1)
     files = list(tmp_path.glob("health.db*"))

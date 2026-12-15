@@ -109,7 +109,7 @@ class Speed(Check):
                 raise RuntimeError("the last test did not get through; it is tried again later")
             raise RuntimeError(
                 "measured only on the network this computer is on most days"
-                + (f", which takes at least {LEAST_DAYS} days to learn" if here is None else "")
+                + (f"; none was that for {LEAST_DAYS} days yet" if here is None else "")
             )
         return [Reading(self._last, fresh=due)]
 
