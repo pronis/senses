@@ -98,6 +98,14 @@ def test_another_packages_checks_come_after_the_core_ones(bring):
             ruled("Rule('n', 'T', 'W', also=('n',))"),
             "ValueError: not enough values to unpack (expected 2, got 1)",
         ),
+        (
+            ruled("Rule('n', 'T', 'W', warn=5), Rule('n', 'T', 'W', critical=10)"),
+            "ValueError: the check x has two rules about 'n': put `warn` and `critical` in one",
+        ),
+        (
+            ruled("Rule('n', 'T', 'W', warn=5, remind_s=0)"),
+            "ValueError: the check x reminds after 0 s, and 60 is the least",
+        ),
     ],
 )
 def test_a_package_that_cannot_be_used_is_shown_with_the_reason_and_stops_no_other(

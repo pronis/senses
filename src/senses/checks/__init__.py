@@ -197,6 +197,17 @@ def _judgeable(check: Check) -> None:
     for number in numbers:
         if not isinstance(number, (int, float)) or not math.isfinite(number):
             raise ValueError(f"the check {check.id} has {number!r} where a number belongs")
+    judged = [rule.metric for rule in check.rules]
+    if twice := next((metric for metric in judged if judged.count(metric) > 1), None):
+        # They would share one level, and each would lower what the other raised.
+        raise ValueError(
+            f"the check {check.id} has two rules about {twice!r}: put `warn` and `critical` in one"
+        )
+    for rule in check.rules:
+        if rule.remind_s < 60:
+            raise ValueError(
+                f"the check {check.id} reminds after {rule.remind_s} s, and 60 is the least"
+            )
 
 
 def said(exc: BaseException) -> str:

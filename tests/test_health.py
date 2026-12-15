@@ -32,7 +32,7 @@ class Space(Check):
         self.now = {"/": {"free": 50.0}}
 
     def read(self, ctx):
-        if isinstance(self.now, Exception):
+        if isinstance(self.now, BaseException):
             raise self.now
         return [Reading(dict(values), subject) for subject, values in self.now.items()]
 
@@ -91,6 +91,15 @@ def test_an_alert_opens_worsens_and_resolves_without_flapping(box, space):
     assert box.sent == [("space:/", WARN, "10% left on /"), ("space:/", CRITICAL, "5% left on /")]
     (alert,) = box.view()["alerts"]
     assert alert["state"] == "resolved"
+    assert box.states() == {"space": "ok"}
+
+
+def test_a_check_that_tries_to_exit_is_shown_and_asked_again(box, space):
+    working, space.now = space.now, SystemExit(3)
+    box.tick()
+    assert box.view()["checks"][0]["error"] == "SystemExit: 3"
+    space.now = working
+    box.tick(20)
     assert box.states() == {"space": "ok"}
 
 

@@ -149,7 +149,7 @@ class Runner:
         self._root = root
         self._notify = notify
         self._start = start
-        self._answers: queue.SimpleQueue[tuple[Watch, float, list[Reading] | Exception]]
+        self._answers: queue.SimpleQueue[tuple[Watch, float, list[Reading] | BaseException]]
         self._answers = queue.SimpleQueue()
         self._minute: int | None = None
         self._sums: dict[str, tuple[float, int, float]] = {}
@@ -258,8 +258,8 @@ class Runner:
 
         def job() -> None:
             try:
-                answer: list[Reading] | Exception = _sound(check, check.read(ctx))
-            except Exception as exc:  # noqa: BLE001 - a check that breaks is shown, not fatal
+                answer: list[Reading] | BaseException = _sound(check, check.read(ctx))
+            except (Exception, SystemExit) as exc:  # noqa: BLE001 - shown, not fatal
                 answer = exc
             self._answers.put((watch, now, answer))
 
@@ -308,13 +308,14 @@ class Runner:
         return usual
 
     def _take(
-        self, watch: Watch, began: float, answer: list[Reading] | Exception, now: float, at: float
-    ) -> None:
+        self, watch: Watch, began: float, answer: list[Reading] | BaseException, now: float,
+        at: float,
+    ) -> None:  # fmt: skip
         name = watch.check.id
         watch.started = None
         if not watch.on or self._watches.get(name) is not watch:
             return  # switched off, or taken out of the file, while it was reading
-        if isinstance(answer, Exception):
+        if isinstance(answer, BaseException):
             watch.error = said(answer)
             self._complain(name, now, "check %s failed: %s", name, watch.error)
             return
