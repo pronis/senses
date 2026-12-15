@@ -437,6 +437,18 @@ def test_the_panel_changes_a_limit_and_the_runner_follows(door, box):
     assert shown["alerts"][0]["state"] == "resolved"
 
 
+def test_a_change_is_in_its_own_answer_before_the_runner_has_seen_it(door, box):
+    """The panel draws its switches from this answer: an old one put the switch back."""
+    _, shown = post(door, {"check": "space", "limits": {"free": {"warn": 7}}}, "s", SETTINGS)
+    assert shown["checks"][0]["rules"][0]["warn"] == 7
+    _, shown = post(door, {"check": "space", "on": False}, "s", SETTINGS)
+    (check,) = shown["checks"]
+    assert (check["on"], check["state"], check["readings"]) == (False, "off", [])
+    box.tick(20)
+    _, shown = post(door, {"check": "space", "on": True}, "s", SETTINGS)
+    assert (shown["checks"][0]["on"], shown["checks"][0]["state"]) == (True, "waiting")
+
+
 def test_the_door_says_what_is_wrong(door, box):
     assert post(door, {"check": "space", "on": "yes"}, "s", SETTINGS) == (
         400, {"error": "`on` is true or false"},

@@ -412,6 +412,11 @@ def view(history: History, settings_file: Path, at: float | None = None) -> dict
     """Everything the panel shows, off the history file: the runner is another process."""
     at = time.time() if at is None else at
     written, checks = history.checks()
+    try:
+        _as_set(checks, settings.load(settings_file))
+        problem = ""
+    except settings.SettingsError as exc:
+        problem = str(exc)
     for check in checks:
         for reading in check["readings"]:
             reading["lines"] = {}
@@ -422,11 +427,6 @@ def view(history: History, settings_file: Path, at: float | None = None) -> dict
                         "day": _thin(history.series(name, at - DAY_S)),
                         "normal": history.normal(name, at),
                     }
-    try:
-        settings.load(settings_file)
-        problem = ""
-    except settings.SettingsError as exc:
-        problem = str(exc)
     acts = history.acts()
     alerts = history.alerts()
     for alert in alerts:
@@ -445,6 +445,19 @@ def view(history: History, settings_file: Path, at: float | None = None) -> dict
         "checks": checks,
         "alerts": alerts,
     }
+
+
+def _as_set(checks: list[dict[str, Any]], data: Mapping[str, Any]) -> None:
+    """The switches and limits as the file has them now. The runner writes its own list some
+    seconds later, and a change answered with the old list would look refused."""
+    for check in checks:
+        entry = settings.of(data, check["id"])
+        on = entry.get("on", check["on"]) is True
+        if on != check["on"]:
+            check.update(on=on, state="waiting" if on else "off", error="", readings=[])
+        for rule in check["rules"]:
+            for level, default in rule["default"].items():
+                rule[level] = settings.line(entry, rule["metric"], level, default)
 
 
 def _thin(series: list[tuple[float, float]]) -> list[tuple[int, float]]:
