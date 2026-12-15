@@ -78,7 +78,9 @@ def test_free_space_is_what_the_person_can_still_use(tmp_path, monkeypatch):
         (0.7, 1, []),  # a /boot of its own, fresh: it was critical for good
         (0.3, 1, []),
         (0.04, 1, ["free_gb", "free_pct"]),  # and that same /boot once it is full
-        (9, 50, ["free_gb"]),
+        (0.17, 1, []),  # an older /boot, with a few kernels in it
+        (7.9, 40, []),  # a small disk, a fifth of it free
+        (3.9, 40, ["free_gb", "free_pct"]),
         (9, 742, ["free_gb", "free_pct"]),
         (53, 742, ["free_pct"]),
         (320, 4000, []),
@@ -237,6 +239,23 @@ def test_a_restart_of_the_runner_does_not_forget_how_long_a_service_is_down(monk
     assert minutes(5060, standing, ActiveState="failed") == 22
     assert minutes(5100, standing) == 22  # up, not yet settled
     assert minutes(5360, standing) == 0
+
+
+def test_a_service_repaired_by_a_reboot_is_not_called_down_for_the_night(monkeypatch):
+    """An alert open when the computer was switched off: critical, "down for 480 min"."""
+    shown = {}
+    monkeypatch.setattr(
+        services, "output", lambda argv: shown["now"] if argv[0] == "systemctl" else ""
+    )
+    standing = {"services.down:pronis-a": 8 * 3600.0}
+
+    def minutes(**over):
+        shown["now"] = unit("pronis-a", **over)
+        readings = Services().read(Context(now=120, standing=standing))  # 2 min after the start
+        return next(r.values["down_min"] for r in readings if r.subject == "pronis-a")
+
+    assert minutes() == 0
+    assert minutes(ActiveState="failed") == 2  # still down: since the start, not all night
 
 
 def test_errors_are_counted_per_service(monkeypatch):

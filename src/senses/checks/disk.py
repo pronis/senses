@@ -15,9 +15,9 @@ TREND_MIN_S, TREND_HOURS = DAY_S, 72.0
 NEVER_DAYS = 365.0
 #: A large disk at 8% free still has plenty: no line below counts above this much free space.
 PLENTY_GB = 100.0
-#: And a small partition (a /boot of its own) is not nearly full for being small: the line in
-#: GB counts only below this share free.
-ROOMY_PCT = 20.0
+#: And a small disk or a /boot of its own is not nearly full for being small: the line in GB
+#: counts only below this share free, where the percentage warns too.
+ROOMY_PCT = 10.0
 #: On a partition smaller than this, one update is a fifth of it: a step, not a rate.
 TREND_LEAST_GB = 20.0
 

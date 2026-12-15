@@ -289,6 +289,8 @@ class Health:
     def _open(self) -> Runner:
         """On the history file, or in memory until it opens: a disk too full for the file is
         the one thing that must not go untold."""
+        # shortcut: what the person waved away is not known until the file opens, so after a
+        # start on a full disk an alert can be told once more; read it apart if that annoys.
         program = self._config.notify
         runner = partial(Runner, checks.core(), settings_file=Path(self._config.settings_path),
                          notify=partial(notice, program) if program else None)  # fmt: skip

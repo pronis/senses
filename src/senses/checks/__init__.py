@@ -74,7 +74,8 @@ class Context:
     #: This check's open alerts, by key: for how many seconds each has been open. What a check
     #: counted itself is gone when the runner restarts; this is not.
     standing: Mapping[str, float] = field(default_factory=dict)
-    #: Seconds that only move forward, for a check that measures how long.
+    #: Seconds since the computer started, time asleep left out: they only move forward, for a
+    #: check that measures how long.
     now: float = 0.0
 
 

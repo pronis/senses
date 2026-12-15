@@ -64,9 +64,10 @@ class Services(Check):
     def _down_for(
         self, name: str, unit: dict[str, str], now: float, open_s: float | None
     ) -> float:
-        if open_s is not None and name not in self._trouble:
-            # The runner was restarted; the alert opened after a minute of this trouble.
-            self._trouble[name] = (now - open_s - 60, now)
+        if open_s is not None and name not in self._trouble and is_down(unit):
+            # The runner was restarted; the alert opened after a minute of this trouble. `now`
+            # counts from the computer's start: the hours it was off are not the service's.
+            self._trouble[name] = (max(0.0, now - open_s - 60), now)
         restarts = int(unit.get("NRestarts") or 0)
         again = restarts > self._restarts.get(name, restarts)
         self._restarts[name] = restarts

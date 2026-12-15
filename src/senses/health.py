@@ -159,7 +159,11 @@ class Runner:
         at = time.time() if at is None else at
         before = {alert["key"]: alert for alert in history.alerts(open_only=True, limit=10_000)}
         for key, alert in self._alerts.items():
-            alert["id"] = before.pop(key, {"id": None})["id"]
+            row = before.pop(key, None)
+            alert["id"] = row and row["id"]
+            if row:
+                alert["opened_at"] = row["opened_at"]
+                alert["critical_at"] = row["critical_at"] or alert["critical_at"]
             self._dirty.add(key)
         self._closing += [{**alert, "resolved_at": at} for alert in before.values()]
         self._history.close()

@@ -116,6 +116,7 @@ def test_the_file_found_again_keeps_one_row_per_alert(tmp_path):
         rows = {alert["key"]: alert for alert in history.alerts()}
         assert len(history.alerts()) == 2
         assert (rows["full"]["id"], rows["full"]["resolved_at"]) == (before["id"], None)
+        assert rows["full"]["opened_at"] == 1000
         assert rows["gone"]["resolved_at"] == 2100
 
 
