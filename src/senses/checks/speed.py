@@ -84,7 +84,8 @@ class Speed(Check):
             self._recall(ctx, day, wall)
         if self._tests[0] != day:
             self._tests = (day, 0)
-        here = usual_place(ctx.root, default_route(ctx.root))
+        route = default_route(ctx.root)
+        here = usual_place(ctx.root, route)
         due = (
             here is True  # and not while that is still being found out: it may be a hotspot
             and (self._at < day or self._again)
@@ -107,9 +108,11 @@ class Speed(Check):
         if self._last is None:
             if here:
                 raise RuntimeError("the last test did not get through; it is tried again later")
+            if route is None:
+                raise RuntimeError("not measured while this computer is offline")
             raise RuntimeError(
                 "measured only on the network this computer is on most days"
-                + (f"; none was that for {LEAST_DAYS} days yet" if here is None else "")
+                + (f"; finding out which takes at least {LEAST_DAYS} days" if here is None else "")
             )
         return [Reading(self._last, fresh=due)]
 

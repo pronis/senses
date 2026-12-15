@@ -42,12 +42,12 @@ def connected(root, routes=ROUTES, hardware="d4:d8:53:8b:b5:55"):
 HOTSPOT = "02:00:00:00:00:01"
 
 
-def lived(days=5, place="d4:d8:53:8b:b5:55"):
+def lived(days=5, place="d4:d8:53:8b:b5:55", reads=1000):
     """This computer was on that network on each of the last days, today left out."""
     on = lambda n: time.strftime("%Y-%m-%d", time.localtime(time.time() - n * 86400))  # noqa: E731
     file = state_path("networks.json")
     file.parent.mkdir(parents=True, exist_ok=True)
-    file.write_text(json.dumps({place: [on(n) for n in range(1, days + 1)]}))
+    file.write_text(json.dumps({place: {on(n): reads for n in range(1, days + 1)}}))
 
 
 def only(check, ctx):
@@ -288,12 +288,16 @@ def test_a_vpn_used_every_day_is_usual_at_home_and_does_not_hide_a_hotspot(tmp_p
     assert wire.usual_place(tmp_path, default_route(tmp_path)) is False
 
 
-@pytest.mark.parametrize(("vpn_days", "usual"), [(5, False), (3, False), (6, True)])
-def test_a_vpn_for_part_of_the_day_leaves_home_the_usual_network(tmp_path, vpn_days, usual):
-    """Both were on as many days, so neither led, and nothing was ever compared or measured."""
+@pytest.mark.parametrize(
+    ("vpn_days", "reads", "usual"),
+    [(5, 300, False), (5, 1000, False), (2, 1440, False), (5, 1400, True)],
+)
+def test_home_is_usual_the_way_it_is_used_for_longer(tmp_path, vpn_days, reads, usual):
+    """Both were on as many days, so neither led, and nothing was ever compared or measured.
+    Then home without the VPN led, though it was read once a day, before the VPN was up."""
     write(tmp_path, "sys/class/net/tun0/flags", "0x10d1\n")
     tunnel = "tun0\t00000000\t00000000\t0003\t0\t0\t50\t00000000\t0\t0\t0\n"
-    lived(days=vpn_days, place="tun0 d4:d8:53:8b:b5:55")
+    lived(days=vpn_days, place="tun0 d4:d8:53:8b:b5:55", reads=reads)
     file = state_path("networks.json")
     vpn = json.loads(file.read_text())
     lived(days=5)
@@ -302,6 +306,18 @@ def test_a_vpn_for_part_of_the_day_leaves_home_the_usual_network(tmp_path, vpn_d
     assert wire.usual_place(tmp_path, default_route(tmp_path)) is usual
     connected(tmp_path)
     assert wire.usual_place(tmp_path, default_route(tmp_path)) is not usual
+
+
+def test_a_vpn_every_other_day_leaves_one_way_usual(tmp_path, monkeypatch):
+    """Counted over an odd number of days, the way that was off today always led by one."""
+    write(tmp_path, "sys/class/net/tun0/flags", "0x10d1\n")
+    tunnel = "tun0\t00000000\t00000000\t0003\t0\t0\t50\t00000000\t0\t0\t0\n"
+    start, said = time.time(), []
+    for day in range(60):
+        monkeypatch.setattr(wire.time, "time", lambda day=day: start + day * 86400)
+        connected(tmp_path, ROUTES + tunnel * (day % 2))
+        said.append(wire.usual_place(tmp_path, default_route(tmp_path)))
+    assert said[30:] == [True, False] * 15
 
 
 def test_a_full_disk_does_not_stop_the_network_check(line, monkeypatch):
@@ -495,7 +511,7 @@ def test_the_speed_is_measured_only_on_the_usual_network(tmp_path, server, monke
     with pytest.raises(RuntimeError, match="most days"):
         Speed().read(Context(root=tmp_path))
     state_path("networks.json").unlink()  # the first day: nothing says it is a hotspot
-    with pytest.raises(RuntimeError, match="for 3 days yet"):
+    with pytest.raises(RuntimeError, match="takes at least 3 days"):
         Speed().read(Context(root=tmp_path))
     assert server.asked == []
 
@@ -692,3 +708,16 @@ def test_an_intel_chip_is_busy_for_as_long_as_it_did_not_sleep(tmp_path, file):
 
 def test_a_computer_with_neither_has_no_graphics_reading(tmp_path):
     assert Graphics().read(Context(root=tmp_path)) == []
+
+
+def test_a_speed_row_without_a_network_says_so(tmp_path):
+    with pytest.raises(RuntimeError, match="offline"):
+        speed.Speed().read(Context(root=tmp_path))
+
+
+def test_a_card_whose_driver_went_away_answers_without_figures(tmp_path):
+    """No answer at all would leave an alert about its heat standing for good."""
+    nvidia_card(tmp_path, "Active")
+    (tmp_path / "proc/driver/nvidia/gpus/0000:01:00.0/power").unlink()
+    (reading,) = Graphics().read(Context(root=tmp_path))
+    assert (reading.subject, reading.values) == ("NVIDIA", {})

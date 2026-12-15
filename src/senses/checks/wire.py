@@ -67,31 +67,39 @@ def usual_place(root: Path, route: Route | None) -> bool | None:
         return False  # the router has not answered yet
     file, now = state_path("networks.json"), time.time()
     try:
-        days = {name: set(seen) for name, seen in json.loads(file.read_text()).items()}
+        read = {
+            name: {day: int(times) for day, times in seen.items()}
+            for name, seen in json.loads(file.read_text()).items()
+        }
     except (OSError, ValueError, TypeError, AttributeError):
-        days = {}  # learned again within a day
+        read = {}  # learned again in a few days
     today = time.strftime("%Y-%m-%d", time.localtime(now))
-    if today not in days.get(place, ()):
-        days.setdefault(place, set()).add(today)
-        since = time.strftime("%Y-%m-%d", time.localtime(now - PLACES_DAYS * 86400))
-        days = {name: {day for day in seen if day > since} for name, seen in days.items()}
-        try:
-            settings.save(file, {name: sorted(seen) for name, seen in days.items() if seen})
-        except OSError:
-            pass  # a full disk is the disk check's to tell; this day is written once it can be
+    since = time.strftime("%Y-%m-%d", time.localtime(now - PLACES_DAYS * 86400))
+    here_days = read.setdefault(place, {})
+    here_days[today] = here_days.get(today, 0) + 1
+    read = {
+        name: kept
+        for name, seen in read.items()
+        if (kept := {day: times for day, times in seen.items() if day >= since})
+    }
+    try:
+        settings.save(file, read)
+    except OSError:
+        pass  # a full disk is the disk check's to tell; counting goes on once it can be written
     router = place.split()[-1]
     routers: dict[str, set[str]] = {}
-    for name, seen in days.items():
+    for name, seen in read.items():
         routers.setdefault(name.split()[-1], set()).update(seen)
     here = len(routers.pop(router))
     others = max(map(len, routers.values()), default=0)
     if here == others or max(here, others) < LEAST_DAYS:
         return None
-    # At home with a VPN is not like home without: the one used most is the usual, and on as many
-    # days the one without. Not by today, or it would change with which came first.
-    ways = [name for name in days if name.split()[-1] == router]
-    most = max(ways, key=lambda name: (len(days[name] - {today}), -len(name)))
-    return here > others and place == most
+    # At home with a VPN is not like home without: the one used for longer is the usual. Told by
+    # how often each was read, as a VPN switched on every morning is on as many days as home
+    # without it, and not by today, which would favour the one that is on.
+    ways = [name for name in read if name.split()[-1] == router]
+    before = {name: sum(n for day, n in read[name].items() if day != today) for name in ways}
+    return here > others and place == max(ways, key=lambda name: (before[name], -len(name)))
 
 
 def _place(root: Path, route: Route) -> str | None:

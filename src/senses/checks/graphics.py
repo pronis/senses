@@ -69,7 +69,9 @@ class Graphics(Check):
 
 def nvidia(root: Path) -> list[Reading]:
     files = sorted((root / "proc/driver/nvidia/gpus").glob("*/power"))
-    readings = []  # none without a driver of NVIDIA's own: no card to name
+    if not files:  # no driver of NVIDIA's own, so no figures: an alert from before it went ends
+        return [Reading({}, subject="NVIDIA")]
+    readings = []
     for number, file in enumerate(files, 1):
         name = "NVIDIA" if len(files) == 1 else f"NVIDIA {number}"
         if "Active" not in memory(text(file)):
