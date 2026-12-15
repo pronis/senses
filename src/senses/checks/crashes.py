@@ -29,9 +29,9 @@ class Crashes(Check):
     interval_s = 60.0
     metrics = {
         "total": Metric("Crashes in 24 hours"),
-        "unnamed": Metric("More, of programs in your own folders"),
-        "crashes": Metric("Crashes in 24 hours"),
-        "cut_off": Metric("Went down without shutting down", "yes/no", keep=False),
+        "unnamed": Metric("In your own folders"),
+        "crashes": Metric("Crashes"),
+        "cut_off": Metric("Ended abruptly", "yes/no", keep=False),
     }
     rules = (
         Rule(
