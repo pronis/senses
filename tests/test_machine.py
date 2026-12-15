@@ -68,3 +68,46 @@ def test_a_broken_history_is_tried_again_and_never_raises(tmp_path, monkeypatch,
     health.tick({})
     assert health._runner is not None
     History(tmp_path / "state/health.db").close()
+
+
+def alert(**given):
+    return {"key": "disk:/", "level": 1, "title": "Little free disk space",
+            "text": "55 GB free on / (7%)", **given}  # fmt: skip
+
+
+def sender(tmp_path, script):
+    program = tmp_path / "notify"
+    program.write_text(f"#!/bin/sh\n{script}\n")
+    program.chmod(0o755)
+    return (str(program),)
+
+
+def test_an_alert_goes_out_as_one_notice_with_its_own_name(tmp_path):
+    program = sender(tmp_path, f'printf "%s\\n" "$@" > {tmp_path}/said')
+    assert machine.notice(program, alert(text="--urgency=low $(id)")) is True
+    assert (tmp_path / "said").read_text().splitlines() == [
+        "--title=Little free disk space", "--body=--urgency=low $(id)", "--urgency=normal",
+        "--key=health:disk:/", "--ref=health:disk:/",
+    ]  # fmt: skip
+    machine.notice(program, alert(level=2))
+    assert "--urgency=critical" in (tmp_path / "said").read_text()
+
+
+def test_a_notice_that_did_not_go_out_is_said_so(tmp_path, monkeypatch, caplog):
+    assert machine.notice(sender(tmp_path, "echo nobody there >&2; exit 1"), alert()) is False
+    assert "nobody there" in caplog.text
+    assert machine.notice((str(tmp_path / "gone"),), alert()) is False
+    monkeypatch.setattr(machine, "NOTICE_TIMEOUT_S", 0.1)
+    assert machine.notice(sender(tmp_path, "exec sleep 5"), alert()) is False
+
+
+def test_the_runner_is_given_the_sender_only_when_there_is_one(tmp_path, monkeypatch):
+    monkeypatch.setattr(machine.Runner, "tick", lambda self, vitals: None)
+    for program, sends in (("", False), ("/usr/bin/python /x/notify.py", True)):
+        env = {"PRONIS_SENSES_NOTIFY": program, "PRONIS_SENSES_HEALTH": str(tmp_path / "h.db"),
+               "PRONIS_SENSES_SETTINGS": str(tmp_path / "s.json")}  # fmt: skip
+        health = machine.Health(Config.from_env(env))
+        health.tick({})
+        assert (health._runner._notify is not None) is sends
+        if sends:
+            assert health._runner._notify.args == (("/usr/bin/python", "/x/notify.py"),)

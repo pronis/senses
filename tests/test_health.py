@@ -451,3 +451,8 @@ def test_before_the_first_run_the_panel_hears_that_nothing_runs(tmp_path):
     with closing(History(tmp_path / "new" / "health.db")) as history:
         shown = view(history, Path(tmp_path / "none.json"))
     assert shown == {"running": False, "at": None, "settings_error": "", "checks": [], "alerts": []}
+
+
+def test_a_day_of_minutes_is_thinned_and_keeps_its_gap():
+    day = [(60.0 * m, 10.0 if m < 10 else 20.0) for m in (*range(20), *range(50, 60))]
+    assert health._thin(day) == [(0, 10.0), (600, 20.0), (3000, 20.0)]

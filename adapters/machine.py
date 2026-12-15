@@ -22,11 +22,13 @@ import json
 import logging
 import os
 import sqlite3
+import subprocess
 import time
 import urllib.error
 import urllib.request
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -47,6 +49,8 @@ URGENCY = {
 }
 
 REQUEST_TIMEOUT_S = 5.0
+#: notify.py waits up to 6 s for the cockpit, then falls back to the desktop.
+NOTICE_TIMEOUT_S = 20.0
 
 log = logging.getLogger("adapters.machine")
 
@@ -251,6 +255,24 @@ def run(poll_s: float = DEFAULT_POLL_S) -> None:
         time.sleep(poll_s)
 
 
+def notice(program: tuple[str, ...], alert: Mapping[str, Any]) -> bool:
+    """One alert on the screen, through the composition's own sender. `ref` gives a later
+    notice of the same alert the same row; the `health:` in `key` is what the cockpit reads to
+    open it as an alert. Run and waited for: whether it went out decides if it is tried again."""
+    name = f"health:{alert['key']}"
+    urgency = "critical" if alert["level"] >= checks.CRITICAL else "normal"
+    argv = [*program, f"--title={alert['title']}", f"--body={alert['text']}",
+            f"--urgency={urgency}", f"--key={name}", f"--ref={name}"]  # fmt: skip
+    try:
+        done = subprocess.run(argv, capture_output=True, text=True, timeout=NOTICE_TIMEOUT_S)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        log.warning("notice for %s not sent: %s", alert["key"], exc)
+        return False
+    if done.returncode:
+        log.warning("notice for %s not sent: %s", alert["key"], done.stderr.strip()[-300:])
+    return done.returncode == 0
+
+
 class Health:
     """The checks' runner, opened when it can be and never in the way of the vitals: a fault
     in it is logged and tried again, and the poll goes on."""
@@ -267,9 +289,11 @@ class Health:
             return
         try:
             if self._runner is None:
+                program = self._config.notify
                 self._runner = Runner(
                     checks.core(), History(self._config.health_path),
                     Path(self._config.settings_path),
+                    notify=partial(notice, program) if program else None,
                 )  # fmt: skip
             self._runner.tick(vitals)
         except Exception as exc:  # noqa: BLE001 - see the class

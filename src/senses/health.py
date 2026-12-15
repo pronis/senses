@@ -419,7 +419,7 @@ def view(history: History, settings_file: Path, at: float | None = None) -> dict
                 if check["metrics"][metric]["keep"]:
                     name = metric_name(check["id"], metric, reading["subject"])
                     reading["lines"][metric] = {
-                        "day": [(t, round(v, 2)) for t, v in history.series(name, at - DAY_S)],
+                        "day": _thin(history.series(name, at - DAY_S)),
                         "normal": history.normal(name, at),
                     }
     try:
@@ -445,6 +445,15 @@ def view(history: History, settings_file: Path, at: float | None = None) -> dict
         "checks": checks,
         "alerts": alerts,
     }
+
+
+def _thin(series: list[tuple[float, float]]) -> list[tuple[int, float]]:
+    """A day of minutes as the mean of each ten, which is all a small line can show. A gap
+    stays a gap."""
+    tens: dict[int, list[float]] = {}
+    for moment, value in series:
+        tens.setdefault(int(moment) // 600 * 600, []).append(value)
+    return [(moment, round(sum(some) / len(some), 2)) for moment, some in tens.items()]
 
 
 def act(history: History, asked: Any, at: float | None = None) -> None:
