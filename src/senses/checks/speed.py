@@ -6,15 +6,18 @@ Off until the person switches it on: it uses data, and it asks a company's serve
 from __future__ import annotations
 
 import http.client
+import json
 import os
 import statistics
 import time
 from collections.abc import Callable, Iterable
 from urllib.parse import urlsplit
 
+from senses import settings
 from senses.checks import Check, Context, Metric, Reading, Rule
 from senses.checks.network import TIMES
-from senses.checks.wire import counted, default_route, usual_place
+from senses.checks.wire import LEAST_DAYS, counted, default_route, usual_place
+from senses.state import state_path
 
 SERVER = "https://speed.cloudflare.com"
 DOWN_BYTES, UP_BYTES = 50_000_000, 25_000_000
@@ -71,17 +74,19 @@ class Speed(Check):
         self._at = 0.0
         self._again = False  # a slow result is to be measured once more
         self._not_before = float("-inf")
-        self._tests = (0.0, 0)  # the day, and how many were started in it
+        self._tests: tuple[float, int] | None = None  # the day, and how many started in it
 
     def read(self, ctx: Context) -> Iterable[Reading]:
         day = day_start(wall := time.time())
+        if self._tests is None:
+            self._tests = self._recall_tests(ctx, wall)
         if self._last is None:
-            self._recall(ctx, day)
+            self._recall(ctx, day, wall)
         if self._tests[0] != day:
             self._tests = (day, 0)
         here = usual_place(ctx.root, default_route(ctx.root))
         due = (
-            here
+            here is True  # and not while that is still being found out: it may be a hotspot
             and (self._at < day or self._again)
             and ctx.now >= self._not_before
             and self._tests[1] < MOST_TESTS
@@ -89,15 +94,23 @@ class Speed(Check):
         if due:
             # Whatever happens, not a test every ten minutes.
             self._not_before, self._tests = ctx.now + AGAIN_S, (day, self._tests[1] + 1)
+            try:
+                settings.save(
+                    state_path("speed.json"), {"day": day, "tests": self._tests[1], "at": wall}
+                )
+            except OSError:
+                pass  # a full disk: counted until the next restart
             if not (result := measure(ctx, self._server)):
                 raise RuntimeError("too little got through to tell the speed")
             self._at = wall
             self._judge(result, {metric: results(ctx, metric) for metric, _ in WAYS})
         if self._last is None:
+            if here:
+                raise RuntimeError("the last test did not get through; it is tried again later")
             raise RuntimeError(
-                "the last test did not get through; it is tried again later" if here
-                else "measured only on the network this computer is on most days"
-            )  # fmt: skip
+                "measured only on the network this computer is on most days"
+                + (f", which takes at least {LEAST_DAYS} days to learn" if here is None else "")
+            )
         return [Reading(self._last, fresh=due)]
 
     def _judge(
@@ -114,7 +127,22 @@ class Speed(Check):
             self._last[times] = better / usual
             self._again |= result[metric] / usual <= SLOW < better / usual
 
-    def _recall(self, ctx: Context, day: float) -> None:
+    def _recall_tests(self, ctx: Context, wall: float) -> tuple[float, int]:
+        """How many tests were already started today, when the runner was restarted since."""
+        try:
+            said = json.loads(state_path("speed.json").read_text())
+            day, tests, at = float(said["day"]), int(said["tests"]), float(said["at"])
+        except (OSError, ValueError, TypeError, KeyError):
+            return (0.0, 0)
+        self._wait(ctx, at, wall)
+        return (day, tests)
+
+    def _wait(self, ctx: Context, at: float, wall: float) -> None:
+        """No test within the hour after the one at `at`."""
+        left = min(AGAIN_S, at + AGAIN_S - wall)
+        self._not_before = max(self._not_before, ctx.now + left)
+
+    def _recall(self, ctx: Context, day: float, wall: float) -> None:
         """Today's result, when the runner was restarted since."""
         past = {metric: results(ctx, metric) for metric, _ in WAYS}
         today = {name: found[-1] for name, found in past.items() if found and found[-1][0] >= day}
@@ -125,11 +153,12 @@ class Speed(Check):
                 {name: found[:-1] for name, found in past.items()},
             )
             if self._again:
-                self._not_before = ctx.now + AGAIN_S
+                self._wait(ctx, self._at, wall)
 
 
 def results(ctx: Context, metric: str) -> list[tuple[float, float]]:
-    return ctx.past(metric, "", 14 * 24)
+    # Each as it was measured: averaged down, two tests an hour apart become one.
+    return ctx.past(metric, "", 14 * 24, 14 * 24 * 60)
 
 
 def day_start(wall: float) -> float:

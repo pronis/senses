@@ -14,6 +14,10 @@ from senses.state import state_path
 
 #: Which network this computer is mostly on is told from this many days.
 PLACES_DAYS = 28
+#: And not before one of them has been seen on this many.
+LEAST_DAYS = 3
+#: A network device that has no hardware addresses to ask for, as a VPN's (linux/if.h).
+IFF_NOARP = 0x80
 
 
 class Route(NamedTuple):
@@ -24,18 +28,22 @@ class Route(NamedTuple):
 
 def default_route(root: Path) -> Route | None:
     """The default route with the lowest metric, or None while there is none."""
+    return next(iter(_default_routes(root)), None)
+
+
+def _default_routes(root: Path) -> list[Route]:
     # shortcut: IPv4 only; follow /proc/net/ipv6_route too once a box without IPv4 turns up.
     try:
         lines = (root / "proc/net/route").read_text().splitlines()[1:]
     except OSError:
-        return None
+        return []
     found = []
     for line in lines:
         device, to, router, flags, _, _, metric, mask = line.split()[:8]
         if to == mask == "00000000" and int(flags, 16) & 1:
             address = socket.inet_ntoa(struct.pack("<L", int(router, 16)))
             found.append((int(metric), Route(device, "" if address == "0.0.0.0" else address)))  # noqa: S104
-    return min(found)[1] if found else None
+    return [route for _, route in sorted(found)]
 
 
 def only_ipv6(root: Path) -> bool:
@@ -50,16 +58,13 @@ def only_ipv6(root: Path) -> bool:
     )
 
 
-def usual_place(root: Path, route: Route | None) -> bool:
-    """Whether this is the network the computer is on most days. What is usual was learned
-    there, and says nothing about a phone's hotspot or another home."""
+def usual_place(root: Path, route: Route | None) -> bool | None:
+    """Whether this is the network the computer is on most days, or None while no network leads.
+    What is usual was learned there, and says nothing about a phone's hotspot or another home."""
     if route is None:
-        return True
-    place = route.device
-    if route.router:
-        if (hardware := _hardware(root, route)) is None:
-            return False  # the router has not answered yet
-        place = f"{route.device} {hardware}"
+        return None
+    if (place := _place(root, route)) is None:
+        return False  # the router has not answered yet
     file, now = state_path("networks.json"), time.time()
     try:
         days = {name: set(seen) for name, seen in json.loads(file.read_text()).items()}
@@ -70,8 +75,35 @@ def usual_place(root: Path, route: Route | None) -> bool:
         days.setdefault(place, set()).add(today)
         since = time.strftime("%Y-%m-%d", time.localtime(now - PLACES_DAYS * 86400))
         days = {name: {day for day in seen if day > since} for name, seen in days.items()}
-        settings.save(file, {name: sorted(seen) for name, seen in days.items() if seen})
-    return len(days[place]) == max(len(seen) for seen in days.values())
+        try:
+            settings.save(file, {name: sorted(seen) for name, seen in days.items() if seen})
+        except OSError:
+            pass  # a full disk is the disk check's to tell; this day is written once it can be
+    here = len(days[place])
+    others = max((len(seen) for name, seen in days.items() if name != place), default=0)
+    if here == others or max(here, others) < LEAST_DAYS:
+        return None
+    return here > others
+
+
+def _place(root: Path, route: Route) -> str | None:
+    """A network's name: its router's hardware address, the same by cable and by Wi-Fi. A VPN is
+    named with the network it runs over, or a VPN used every day would hide a hotspot."""
+    # shortcut: a VPN that takes the other default route away hides it all the same.
+    name = []
+    for way in [route, *(other for other in _default_routes(root) if other != route)]:
+        if way.router and not _no_hardware(root, way.device):
+            hardware = _hardware(root, way)
+            return None if hardware is None else " ".join([*name, hardware])
+        name.append(way.device)
+    return " ".join(name)
+
+
+def _no_hardware(root: Path, device: str) -> bool:
+    try:
+        return bool(int((root / "sys/class/net" / device / "flags").read_text(), 16) & IFF_NOARP)
+    except (OSError, ValueError):
+        return False
 
 
 def _hardware(root: Path, route: Route) -> str | None:

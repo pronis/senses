@@ -156,7 +156,8 @@ class Network(Check):
             if before and before[-1][0] - before[0][0] > 86400:
                 usual = statistics.median(value for _, value in before)
                 values["link_x"] = values["link_mbps"] / usual
-        return [Reading(values)]
+        # What another network is like would become part of what is usual on this one.
+        return [Reading(values, fresh=here is not False)]
 
     @staticmethod
     def _against_usual(values: dict[str, float], ctx: Context) -> None:

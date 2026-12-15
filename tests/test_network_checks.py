@@ -1,6 +1,7 @@
 """The checks on the way to the internet, what goes through it and the graphics chips, on fake
 /proc and /sys trees and on what ping, iw and nvidia-smi print."""
 
+import json
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -14,7 +15,9 @@ from senses.checks.network import Answer, Network, pinged
 from senses.checks.speed import Speed
 from senses.checks.traffic import Traffic
 from senses.checks.wire import Route, default_route
-from senses.health import Latch
+from senses.health import Latch, Runner
+from senses.history import History
+from senses.state import state_path
 
 # A laptop on a cable and on Wi-Fi at once, with a VPN device that is not the way out.
 ROUTES = """\
@@ -34,6 +37,17 @@ def connected(root, routes=ROUTES, hardware="d4:d8:53:8b:b5:55"):
     neighbours = "".join(ROUTER.format(device) for device in ("eth0", "wlo1"))
     heading = "IP address HW type Flags HW address Mask Device\n"
     write(root, "proc/net/arp", heading + neighbours.replace("d4:d8:53:8b:b5:55", hardware))
+
+
+HOTSPOT = "02:00:00:00:00:01"
+
+
+def lived(days=5, place="d4:d8:53:8b:b5:55"):
+    """This computer was on that network on each of the last days, today left out."""
+    on = lambda n: time.strftime("%Y-%m-%d", time.localtime(time.time() - n * 86400))  # noqa: E731
+    file = state_path("networks.json")
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(json.dumps({place: [on(n) for n in range(1, days + 1)]}))
 
 
 def only(check, ctx):
@@ -102,6 +116,7 @@ def test_what_ping_prints():
 def line(tmp_path, monkeypatch):
     """A connection whose router and outside address answer as the test says."""
     connected(tmp_path)
+    lived()
     write(tmp_path, "sys/class/net/eth0/speed", "1000\n")
     (tmp_path / "sys/class/net/eth0/device").mkdir()
 
@@ -218,19 +233,68 @@ def test_another_network_is_not_held_against_the_usual_one(line, monkeypatch):
         assert {"delay_x", "router_x", "link_x"} <= set(line.read(past=past))
         day[0] += 86400
     # The same address, another router: a phone's hotspot or the office.
-    connected(line.root, hardware="02:00:00:00:00:01")
+    connected(line.root, hardware=HOTSPOT)
     line.router, line.outside = Answer(10, 10, 35.0, 5), Answer(10, 10, 60.0, 9)
     line.check = Network()
-    values = line.read(past=past)
+    (reading,) = line.check.read(Context(root=line.root, past=past))
+    values = reading.values
     assert values["router_ms"] == 35
+    assert not reading.fresh  # and they do not become part of what is usual at home
     assert not {"delay_x", "router_x", "link_x"} & set(values)
     # Living there now, it becomes the usual one.
-    for _ in range(3):
+    for _ in range(8):
         day[0] += 86400
         values = line.read(past=past)
     assert "router_x" in values
     connected(line.root, hardware="00:00:00:00:00:00")  # no answer from the router yet
     assert "router_x" not in line.read(past=past)
+
+
+def test_figures_are_kept_while_no_network_leads_yet_but_are_held_against_nothing(line):
+    state_path("networks.json").unlink()
+    line.usual = {"delay_ms": 9.0}
+    usual = lambda metric, _: line.usual.get(metric)  # noqa: E731
+    (reading,) = line.check.read(Context(root=line.root, usual=usual))
+    assert reading.fresh
+    assert "delay_x" not in reading.values
+
+
+def test_the_usual_network_is_the_one_router_by_cable_and_by_wifi(tmp_path):
+    lived()
+    connected(tmp_path)
+    assert wire.usual_place(tmp_path, default_route(tmp_path))
+    connected(tmp_path, "\n".join(ROUTES.splitlines()[:2]) + "\n")
+    assert default_route(tmp_path).device == "wlo1"
+    assert wire.usual_place(tmp_path, default_route(tmp_path))
+
+
+def test_two_networks_on_as_many_days_are_neither_of_them_the_usual_one(tmp_path):
+    lived(days=4)
+    connected(tmp_path)
+    assert wire.usual_place(tmp_path, default_route(tmp_path))
+    lived(days=1, place=HOTSPOT)
+    assert wire.usual_place(tmp_path, default_route(tmp_path)) is None
+
+
+@pytest.mark.parametrize("router", ["00000000", "0100080A"])
+def test_a_vpn_used_every_day_is_usual_at_home_and_does_not_hide_a_hotspot(tmp_path, router):
+    tunnel = f"tun0\t00000000\t{router}\t0003\t0\t0\t50\t00000000\t0\t0\t0\n"
+    write(tmp_path, "sys/class/net/tun0/flags", "0x10d1\n")
+    lived(place="tun0 d4:d8:53:8b:b5:55")
+    connected(tmp_path, ROUTES + tunnel)
+    assert default_route(tmp_path).device == "tun0"
+    assert wire.usual_place(tmp_path, default_route(tmp_path)) is True
+    connected(tmp_path, ROUTES + tunnel, hardware=HOTSPOT)
+    assert wire.usual_place(tmp_path, default_route(tmp_path)) is False
+
+
+def test_a_full_disk_does_not_stop_the_network_check(line, monkeypatch):
+    def full(*_):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(wire.settings, "save", full)
+    line.outside, line.opens = Answer(10, 0), False
+    assert line.read()["online"] == 0
 
 
 def test_three_times_almost_nothing_is_still_almost_nothing(line):
@@ -356,7 +420,9 @@ class Server(BaseHTTPRequestHandler):
 
 
 @pytest.fixture
-def server(monkeypatch):
+def server(tmp_path, monkeypatch):
+    connected(tmp_path)
+    lived()
     monkeypatch.setattr(speed, "DOWN_BYTES", 2_000_000)
     monkeypatch.setattr(speed, "UP_BYTES", 1_000_000)
     with ThreadingHTTPServer(("127.0.0.1", 0), Server) as server:
@@ -408,15 +474,49 @@ def test_a_refused_upload_does_not_repeat_the_download(tmp_path, server):
 
 
 def test_the_speed_is_measured_only_on_the_usual_network(tmp_path, server, monkeypatch):
-    day = [time.time()]
-    monkeypatch.setattr(wire.time, "time", lambda: day[0])
-    connected(tmp_path)
-    for _ in range(2):
-        assert wire.usual_place(tmp_path, default_route(tmp_path))
-        day[0] += 86400
-    connected(tmp_path, hardware="02:00:00:00:00:01")  # a phone's hotspot, paid by the megabyte
+    connected(tmp_path, hardware=HOTSPOT)  # paid by the megabyte
     with pytest.raises(RuntimeError, match="most days"):
         Speed().read(Context(root=tmp_path))
+    state_path("networks.json").unlink()  # the first day: nothing says it is a hotspot
+    with pytest.raises(RuntimeError, match="3 days to learn"):
+        Speed().read(Context(root=tmp_path))
+    assert server.asked == []
+
+
+def test_being_offline_does_not_use_up_the_days_tests(tmp_path, server):
+    check, heading = Speed(), ROUTES.splitlines()[0] + "\n"
+    connected(tmp_path, heading)
+    for now in range(0, 6 * 3600, 600):
+        with pytest.raises(RuntimeError):
+            check.read(Context(root=tmp_path, now=now))
+    connected(tmp_path)
+    assert only(check, Context(root=tmp_path, now=6 * 3600))["down_mbps"] > 0
+
+
+def test_a_restart_does_not_give_the_day_three_more_tests(tmp_path, server):
+    server.refuses = True
+    for start in range(4):
+        check = Speed()
+        for now in range(0, 4 * 3600, 600):
+            with pytest.raises(RuntimeError):
+                check.read(Context(root=tmp_path, now=start * 20_000 + now))
+    assert len(server.asked) == 3
+
+
+def test_a_result_is_found_again_in_the_real_history(tmp_path, server, monkeypatch):
+    """Averaged down as a line in the panel is, today's result sat in a slot that began before
+    today did, and two tests an hour apart were one."""
+    day = speed.day_start(time.time())
+    clock = [day + 5 * 3600]
+    monkeypatch.setattr(speed.time, "time", lambda: clock[0])
+    history = History(tmp_path / "health.db")
+    for n in range(1, 10):
+        history.add_minute(day - n * 86400 + 300, {"speed.down_mbps": (50.0, 50.0)})
+    history.add_minute(day + 300, {"speed.down_mbps": (20.0, 20.0)})
+    history.add_minute(day + 4200, {"speed.down_mbps": (21.0, 21.0)})
+    past = Runner([], history, tmp_path / "senses.json")._past("speed")
+    values = only(Speed(), Context(root=tmp_path, past=past))
+    assert values == {"down_mbps": 21.0, "down_x": pytest.approx(0.42, abs=0.01)}
     assert server.asked == []
 
 
@@ -428,6 +528,8 @@ class Line:
         self.kept = {"down_mbps": list(before), "up_mbps": list(before)}
         self.check, self.latches = Speed(), {}
         monkeypatch.setattr(speed, "measure", self.measure)
+        monkeypatch.setattr(speed, "usual_place", lambda *_: True)
+        state_path("speed.json").unlink(missing_ok=True)
 
     def measure(self, ctx, server):
         self.tests += 1
@@ -436,7 +538,7 @@ class Line:
             raise RuntimeError("refused")
         return dict(zip(("down_mbps", "up_mbps"), result, strict=True))
 
-    def past(self, metric, subject, hours):
+    def past(self, metric, subject, hours, points):
         return list(self.kept[metric])
 
     def run(self, hours, start=0):

@@ -330,6 +330,29 @@ def test_numbers_with_no_line_among_them_are_not_a_check_that_is_fine(box, space
     )  # fmt: skip
 
 
+def test_an_alert_ends_also_when_only_numbers_without_a_line_still_come(box, space):
+    """The sensor behind an open heat alert went, and the load still came: it stood for good."""
+    space.now = {"/": {"free": 4}}
+    box.tick()
+    assert box.view()["alerts"][0]["state"] == "open"
+    space.now = {"/": {"other": 3.0}}
+    for _ in range(3):
+        box.tick()
+    assert box.view()["alerts"][0]["state"] == "open"
+    for _ in range(40):
+        box.tick()
+    assert box.view()["alerts"][0]["state"] == "resolved"
+
+
+def test_the_history_is_for_its_owner_alone(tmp_path):
+    (tmp_path / "health.db").touch(mode=0o644)  # as an earlier version left it
+    history = History(tmp_path / "health.db")
+    history.act("disk", 1)
+    files = list(tmp_path.glob("health.db*"))
+    assert len(files) == 3
+    assert {file.stat().st_mode & 0o777 for file in files} == {0o600}
+
+
 def test_a_check_still_reads_when_the_history_cannot_be_opened(box, monkeypatch):
     import sqlite3
 

@@ -73,8 +73,9 @@ class Context:
     root: Path = Path("/")
     #: The machine adapter's own latest reading, so no vital is read twice.
     vitals: Mapping[str, Any] = field(default_factory=dict)
-    #: `past(metric, subject, hours)` -> [(wall time, value)], oldest first, off the history.
-    past: Callable[[str, str, float], list[tuple[float, float]]] = lambda *_: []
+    #: `past(metric, subject, hours, points)` -> [(wall time, value)], oldest first, off the
+    #: history, averaged down to about `points` (96 unless given).
+    past: Callable[..., list[tuple[float, float]]] = lambda *_: []
     #: `usual(metric, subject)`: the middle value at this hour of this kind of day, or None
     #: while that is still being learned.
     usual: Callable[[str, str], float | None] = lambda *_: None

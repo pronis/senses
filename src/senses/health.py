@@ -259,16 +259,18 @@ class Runner:
 
         self._start(job)
 
-    def _past(self, check: str) -> Callable[[str, str, float], list[tuple[float, float]]]:
+    def _past(self, check: str) -> Callable[..., list[tuple[float, float]]]:
         path = self._history.path
 
-        def past(metric: str, subject: str, hours: float) -> list[tuple[float, float]]:
+        def past(
+            metric: str, subject: str, hours: float, points: int = 96
+        ) -> list[tuple[float, float]]:
             # Called from the check's own thread, so on a connection of its own. A disk too
             # full to open it on is no reason to lose the reading that says so.
             try:
                 with closing(History(path)) as history:
                     since = time.time() - hours * 3600
-                    return history.series(metric_name(check, metric, subject), since)
+                    return history.series(metric_name(check, metric, subject), since, points)
             except (OSError, sqlite3.Error):
                 return []
 
@@ -304,9 +306,16 @@ class Runner:
         if not answer or (rules and not judged and not watch.check.learns):
             # Also when only numbers no line is held for came back: "fine" would be a guess.
             watch.error = "not available on this computer"
+            answer = []
+        entry = settings.of(self._settings, name)
+        if not answer:
+            # Nothing to judge, but an alert does not outlive its figure here either.
+            for rule in rules:
+                for (metric, _), latch in watch.latches.items():
+                    if metric == rule.metric:
+                        latch.update(rule, self._lines(entry, rule), {}, began)
             return
         watch.error, watch.at, watch.readings = "", at, answer
-        entry = settings.of(self._settings, name)
         for rule in watch.check.rules:
             lines = self._lines(entry, rule)
             for reading in answer:
