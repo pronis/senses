@@ -12,20 +12,22 @@ import queue
 import sqlite3
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import closing, suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 from senses import settings
-from senses.checks import CRITICAL, WARN, Check, Context, Reading, Rule, own
+from senses.checks import CRITICAL, WARN, Check, Context, Reading, Rule, own, said
 from senses.history import DAY_S, History, metric_name
 
 #: How often the panel's copy is written when no alert changed.
 SAVE_S = 15.0
 #: A notice that could not be sent is tried again this much later.
 RETRY_S = 60.0
+#: More new alerts of one kind than this are one notice: forty would each wait for the last.
+AT_ONCE = 3
 #: An alert back sooner than this is the same trouble, and keeps its reminder's wait; after
 #: that long a quiet it is a new one.
 AGAIN_S = 3600.0
@@ -33,6 +35,8 @@ AGAIN_S = 3600.0
 STALE_S = 60.0
 #: `also` lets go this far past its line, so the pair does not flap on the second number.
 ALSO_SLACK = 0.1
+#: Past this it is no figure of a computer, and the history cannot hold a whole number that large.
+LARGEST = 2**53
 #: A figure this long gone from a check that still answers (the Wi-Fi signal, on a cable) takes
 #: its alert with it.
 GONE_S = 300.0
@@ -145,7 +149,7 @@ class Runner:
         self._root = root
         self._notify = notify
         self._start = start
-        self._answers: queue.SimpleQueue[tuple[Watch, float, list[Reading] | Exception]]
+        self._answers: queue.SimpleQueue[tuple[Watch, float, list[Reading] | BaseException]]
         self._answers = queue.SimpleQueue()
         self._minute: int | None = None
         self._sums: dict[str, tuple[float, int, float]] = {}
@@ -230,7 +234,7 @@ class Runner:
 
     def _drive(self, watch: Watch, vitals: Mapping[str, Any], now: float, at: float) -> None:
         check = watch.check
-        watch.on = settings.of(self._settings, check.id).get("on", check.on_by_default) is True
+        watch.on = settings.switched(self._settings, check.id, check.on_by_default)
         if not watch.on:
             watch.readings, watch.error, watch.at = [], "", None
             watch.latches.clear()
@@ -247,17 +251,30 @@ class Runner:
             key: at - alert["opened_at"]
             for key, alert in self._alerts.items() if alert["check"] == check.id
         }  # fmt: skip
+        expected = self._expected(check.id, at) if standing else {}
         ctx = Context(root=self._root, vitals=dict(vitals), past=self._past(check.id),
-                      usual=self._usual(check.id), standing=standing, now=now)  # fmt: skip
+                      usual=self._usual(check.id), standing=standing, expected=expected,
+                      now=now)  # fmt: skip
 
         def job() -> None:
             try:
-                answer: list[Reading] | Exception = list(check.read(ctx))
-            except Exception as exc:  # noqa: BLE001 - a check that breaks is shown, not fatal
+                answer: list[Reading] | BaseException = _sound(check, check.read(ctx))
+            except (Exception, SystemExit) as exc:  # noqa: BLE001 - shown, not fatal
                 answer = exc
             self._answers.put((watch, now, answer))
 
         self._start(job)
+
+    def _expected(self, check: str, at: float) -> dict[str, float]:
+        try:
+            acts = self._history.acts()
+        except sqlite3.Error:
+            return {}
+        return {
+            alert["subject"]: at - act["at"]
+            for key, alert in self._alerts.items()
+            if alert["check"] == check and (act := acts.get(key)) and act["until"] is None
+        }
 
     def _past(self, check: str) -> Callable[..., list[tuple[float, float]]]:
         path = self._history.path
@@ -291,14 +308,15 @@ class Runner:
         return usual
 
     def _take(
-        self, watch: Watch, began: float, answer: list[Reading] | Exception, now: float, at: float
-    ) -> None:
+        self, watch: Watch, began: float, answer: list[Reading] | BaseException, now: float,
+        at: float,
+    ) -> None:  # fmt: skip
         name = watch.check.id
         watch.started = None
         if not watch.on or self._watches.get(name) is not watch:
             return  # switched off, or taken out of the file, while it was reading
-        if isinstance(answer, Exception):
-            watch.error = f"{type(answer).__name__}: {answer}"
+        if isinstance(answer, BaseException):
+            watch.error = said(answer)
             self._complain(name, now, "check %s failed: %s", name, watch.error)
             return
         rules = watch.check.rules
@@ -392,17 +410,32 @@ class Runner:
             acts = self._history.acts()
         except sqlite3.Error:
             acts = {}  # better one notice too many than a full disk nobody hears about
+        due: dict[tuple[str, str, int], list[dict[str, Any]]] = {}
         for key, alert in self._alerts.items():
             if quiet(acts.get(key), alert["level"], at) or at < self._retry.get(key, 0):
                 continue
             last, level = alert["notified_at"], alert["notified_level"]
             if last is not None and alert["level"] <= level and at - last < alert["remind_s"]:
                 continue
-            try:
-                sent = self._notify(alert)
-            except Exception:  # noqa: BLE001 - the checks outlive a broken notice
-                log.exception("notice for %s failed", key)
-                sent = False
+            due.setdefault((alert["check"], alert["title"], alert["level"]), []).append(alert)
+        for alike in due.values():
+            if len(alike) <= AT_ONCE:
+                for alert in alike:
+                    self._send(alert, [alert], at)
+                continue
+            more = f"And {len(alike) - 1} more like it: see the Desktop senses panel."
+            text = alike[0]["text"].strip()
+            text += "" if text.endswith(".") else "."
+            self._send({**alike[0], "text": f"{text} {more}"}, alike, at)
+
+    def _send(self, notice: dict[str, Any], alerts: list[dict[str, Any]], at: float) -> None:
+        try:
+            sent = self._notify is not None and self._notify(notice)
+        except Exception:  # noqa: BLE001 - the checks outlive a broken notice
+            log.exception("notice for %s failed", notice["key"])
+            sent = False
+        for alert in alerts:
+            key = alert["key"]
             if not sent:
                 self._retry[key] = at + RETRY_S
                 continue
@@ -467,6 +500,7 @@ class Runner:
             "on": watch.on, "state": state, "error": watch.error, "at": watch.at,
             "interval_s": check.interval_s, "blames": check.blames, "tell": settings.tell(entry),
             "own": watch.entry,
+            "picks": check.picks,
             "metrics": {
                 name: {"label": m.label, "unit": m.unit, "keep": m.keep}
                 for name, m in check.metrics.items()
@@ -488,15 +522,36 @@ class Runner:
         }  # fmt: skip
 
 
+def _sound(check: Check, answer: Iterable[Reading]) -> list[Reading]:
+    """The answer, once everything in it can be judged and kept: what a check gets wrong has
+    to end as its own error, not as the runner's."""
+    sound = []
+    for reading in answer:
+        facts = dict(reading.facts)
+        for text in (reading.subject, *facts, *facts.values()):
+            if not isinstance(text, str):
+                raise ValueError(f"{text!r} is no name")
+            text.encode()  # half a character cannot be written down
+        for metric, value in reading.values.items():
+            if metric not in check.metrics:
+                raise ValueError(f"it answered with {metric!r}, which is none of its figures")
+            if not isinstance(value, (int, float)) or not abs(value) <= LARGEST:
+                raise ValueError(f"{metric!r} is no number")
+        sound.append(replace(reading, values=dict(reading.values), facts=facts))
+    return sound
+
+
 def _words(watch: Watch, subject: str, fired: list[tuple[int, Rule]]) -> str:
     """Each rule's own sentence with the numbers as they are now, worst first."""
-    values = next((r.values for r in watch.readings if r.subject == subject), {})
+    values = next(
+        ({**r.facts, **r.values} for r in watch.readings if r.subject == subject), {}
+    )
     said = []
     for _, rule in fired:
         try:
             said.append(rule.text.format(subject=subject, **values))
-        except KeyError:
-            continue  # a number in it is missing this time
+        except Exception:  # noqa: BLE001, S112
+            continue  # a number in it is missing this time, or an addon's sentence is wrong
     return "; ".join(said)
 
 
@@ -554,10 +609,15 @@ def _as_set(checks: list[dict[str, Any]], data: Mapping[str, Any]) -> None:
     seconds later, and a change answered with the old list would look refused."""
     for check in checks:
         entry = settings.of(data, check["id"])
-        on = entry.get("on", check["on"]) is True
+        on = settings.switched(data, check["id"], check["on"])
         if on != check["on"]:
             check.update(on=on, state="waiting" if on else "off", error="", readings=[])
         check["tell"] = settings.tell(entry)
+        for reading in check["readings"] if check.get("picks") else ():
+            if "on" in reading["values"]:
+                was = bool(reading["values"]["on"])
+                on = settings.picked(data, check["id"], reading["subject"], was)
+                reading["values"]["on"] = float(on)
         for rule in check["rules"]:
             for level, default in rule["default"].items():
                 rule[level] = settings.line(entry, rule["metric"], level, default)

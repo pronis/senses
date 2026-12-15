@@ -292,7 +292,8 @@ class Health:
         # shortcut: what the person waved away is not known until the file opens, so after a
         # start on a full disk an alert can be told once more; read it apart if that annoys.
         program = self._config.notify
-        runner = partial(Runner, checks.core(), settings_file=Path(self._config.settings_path),
+        runner = partial(Runner, [*checks.core(), *checks.added(self._config.checks)],
+                         settings_file=Path(self._config.settings_path),
                          notify=partial(notice, program) if program else None)  # fmt: skip
         try:
             opened = runner(history=History(self._config.health_path))

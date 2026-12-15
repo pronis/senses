@@ -28,6 +28,7 @@ def test_every_core_check_describes_each_number_it_holds_a_line_for():
     core = checks.core()
     assert [check.id for check in core] == [
         "disk", "memory", "heat", "graphics", "network", "speed", "traffic", "services",
+        "crashes",
     ]  # fmt: skip
     for check in core:
         assert check.title and check.about and check.metrics and check.rules

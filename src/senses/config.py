@@ -45,6 +45,8 @@ class Config:
     #: The program that shows one notice (the composition's machine/notify.py, with its
     #: interpreter). Empty: alerts are only in the panel.
     notify: tuple[str, ...] = ()
+    #: Modules of other packages that bring checks of their own (the enabled addons').
+    checks: tuple[str, ...] = ()
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> Config:
@@ -60,6 +62,7 @@ class Config:
             health_path=env.get("PRONIS_SENSES_HEALTH") or str(state_path("health.db")),
             settings_path=str(settings.path(env)),
             notify=tuple(shlex.split(env.get("PRONIS_SENSES_NOTIFY") or "")),
+            checks=tuple((env.get("PRONIS_SENSES_CHECKS") or "").split()),
         )
 
 
