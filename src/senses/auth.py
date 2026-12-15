@@ -14,6 +14,8 @@ from collections.abc import Mapping
 GATEWAY = "gateway"
 # This sidecar's own adapters, and this sidecar as a client of any other port.
 SENSES = "senses"
+# The cockpit's server: the only caller that shows the health panel and changes its settings.
+SURFACE = "surface"
 
 # An OpenAI-shaped client sends the key as a bearer; the sense adapters send a plain header.
 CREDENTIAL_HEADERS = ("authorization", "x-api-key", "api-key", "x-pronis-token")

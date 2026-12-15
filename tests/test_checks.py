@@ -1,0 +1,197 @@
+"""The core checks, on fake /proc and /sys trees and on what systemctl and journalctl print."""
+
+import pytest
+
+from senses import checks
+from senses.checks import Context, disk, memory, services
+from senses.checks.disk import Disk
+from senses.checks.heat import Heat
+from senses.checks.memory import Memory
+from senses.checks.services import Services
+
+GB = 10**9
+
+
+def write(root, path, text):
+    file = root / path
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(text)
+
+
+def only(readings):
+    (reading,) = readings
+    return reading.values
+
+
+def test_every_core_check_describes_each_number_it_holds_a_line_for():
+    core = checks.core()
+    assert [check.id for check in core] == ["disk", "memory", "heat", "services"]
+    for check in core:
+        assert check.title and check.about and check.metrics and check.rules
+        for rule in check.rules:
+            named = {rule.metric} | ({rule.also[0]} if rule.also else set())
+            assert named <= set(check.metrics)
+            # The sentence can be written from the check's own numbers.
+            assert rule.text.format(subject="x", **dict.fromkeys(check.metrics, 1.0))
+
+
+# -- disk ----------------------------------------------------------------------------------------
+
+MOUNTS = """\
+/dev/nvme0n1p5 / ext4 rw,relatime 0 0
+/dev/nvme0n1p5 /var/lib/docker/overlay ext4 rw 0 0
+/dev/nvme0n1p1 /boot/efi vfat rw 0 0
+/dev/loop3 /snap/core/1 squashfs ro 0 0
+/dev/sda1 /run/media/me/stick ext4 rw 0 0
+/dev/sdb1 /home/my\\040files btrfs rw 0 0
+tmpfs /tmp tmpfs rw 0 0
+"""
+
+
+def test_only_real_disks_are_listed_and_each_once(tmp_path):
+    write(tmp_path, "proc/self/mounts", MOUNTS)
+    assert disk.mounts(tmp_path) == ["/", "/home/my files"]
+
+
+def test_free_space_is_what_the_person_can_still_use(tmp_path, monkeypatch):
+    write(tmp_path, "proc/self/mounts", "/dev/a / ext4 rw 0 0\n")
+    write(tmp_path, "sys/class/hwmon/hwmon4/name", "nvme\n")
+    write(tmp_path, "sys/class/hwmon/hwmon4/temp1_input", "52850\n")
+    monkeypatch.setattr(Disk, "space", staticmethod(lambda point: (53 * GB, 742 * GB)))
+
+    space, drive = Disk().read(Context(root=tmp_path))
+
+    assert space.subject == "/"
+    assert space.values == {"free_pct": pytest.approx(7.14, abs=0.01), "free_gb": 53.0}
+    assert drive.values == {"drive_c": 52.85}
+
+
+@pytest.mark.parametrize(
+    ("past", "free", "days"),
+    [
+        ([], 50, None),
+        ([(0, 60), (3600 * 23, 50)], 50, None),  # under a day of history
+        ([(0, 80), (86400 * 2, 50)], 50, pytest.approx(50 / 15)),
+        ([(0, 40), (86400 * 2, 50)], 50, disk.NEVER_DAYS),  # space was freed
+    ],
+)
+def test_days_left_needs_a_day_of_history_and_a_disk_that_fills(past, free, days):
+    assert disk.days_left(past, free) == days
+
+
+# -- memory --------------------------------------------------------------------------------------
+
+PRESSURE = (
+    "some avg10=9.00 avg60=20.00 avg300=1.00 total=5\n"
+    "full avg10=0.14 avg60=12.50 avg300=0.14 total=4\n"
+)
+
+
+def test_memory_reads_what_is_left_what_stalls_and_what_was_closed(tmp_path, monkeypatch):
+    write(tmp_path, "proc/meminfo", "MemTotal: 100 kB\nSwapTotal: 1000 kB\nSwapFree: 250 kB\n")
+    write(tmp_path, "proc/pressure/memory", PRESSURE)
+    write(tmp_path, "proc/vmstat", "nr_free 1\noom_kill 3\n")
+    printed = '{"MESSAGE":"sending SIGTERM to process 1 \\"brave\\""}\n{"MESSAGE":"mem avail"}\n'
+    monkeypatch.setattr(memory, "output", lambda argv: printed)
+    check = Memory()
+
+    first = only(check.read(Context(root=tmp_path, vitals={"ram_pct": 91}, now=0)))
+    write(tmp_path, "proc/vmstat", "oom_kill 5\n")
+    second = only(check.read(Context(root=tmp_path, vitals={"ram_pct": 91}, now=60)))
+    later = only(check.read(Context(root=tmp_path, vitals={"ram_pct": 91}, now=900)))
+
+    # The three kills from before the runner started are not news.
+    assert first == {"free_pct": 9, "swap_free_pct": 25.0, "stall_pct": 12.5, "kills": 1}
+    assert second["kills"] == 3
+    assert later["kills"] == 1
+
+
+def test_no_swap_is_none_left_and_what_a_kernel_lacks_is_left_out(tmp_path, monkeypatch):
+    write(tmp_path, "proc/meminfo", "SwapTotal: 0 kB\nSwapFree: 0 kB\n")
+    monkeypatch.setattr(memory, "output", lambda argv: None)
+    assert only(Memory().read(Context(root=tmp_path, vitals={"ram_pct": 50}))) == {
+        "free_pct": 50, "swap_free_pct": 0.0,
+    }  # fmt: skip
+
+
+def test_limits_set_for_the_older_events_still_count(monkeypatch):
+    monkeypatch.setenv("PRONIS_MACHINE_RAM_HIGH_PCT", "80")
+    monkeypatch.setenv("PRONIS_MACHINE_CPU_HOT_C", "97")
+    assert Memory().rules[0].warn == 20
+    assert (Heat().rules[0].warn, Heat().rules[0].critical) == (97, 102)
+
+
+def test_a_computer_with_no_processor_sensor_has_no_heat_reading():
+    assert Heat().read(Context()) == []
+    assert only(Heat().read(Context(vitals={"cpu_pct": 4}))) == {"cpu_pct": 4}
+
+
+# -- services ------------------------------------------------------------------------------------
+
+
+def unit(name, **over):
+    shown = {
+        "Id": f"{name}.service", "Type": "exec", "ActiveState": "active", "SubState": "running",
+        "NRestarts": "0", "TriggeredBy": "", "WantedBy": "pronis.target", "ConditionResult": "yes",
+    } | over  # fmt: skip
+    return "\n".join(f"{key}={value}" for key, value in shown.items())
+
+
+STOPPED = {"ActiveState": "inactive", "SubState": "dead"}
+
+
+@pytest.mark.parametrize(
+    ("over", "down"),
+    [
+        ({}, False),
+        ({"ActiveState": "failed"}, True),
+        ({"ActiveState": "activating", "SubState": "auto-restart"}, True),
+        (STOPPED, True),
+        (STOPPED | {"Type": "oneshot"}, False),
+        (STOPPED | {"TriggeredBy": "pronis-whisper.socket"}, False),
+        (STOPPED | {"WantedBy": ""}, False),
+        (STOPPED | {"ConditionResult": "no"}, False),  # switched off by its own condition
+    ],
+)
+def test_down_means_stopped_when_it_should_be_up(over, down):
+    (parsed,) = services.units(unit("pronis-x", **over))
+    assert services.is_down(parsed) is down
+
+
+def test_a_service_that_keeps_crashing_counts_from_its_first_crash(monkeypatch):
+    shown = {}
+    monkeypatch.setattr(
+        services, "output", lambda argv: shown["now"] if argv[0] == "systemctl" else ""
+    )
+    check = Services()
+
+    def minutes(now, **over):
+        shown["now"] = unit("pronis-a", **over) + "\n\n" + unit("pronis-b")
+        readings = {r.subject: r.values for r in check.read(Context(now=now))}
+        assert readings["pronis-b"] == {"down_min": 0, "errors_h": 0}
+        return readings["pronis-a"]["down_min"], readings[""]["down"]
+
+    assert minutes(0) == (0, 0)
+    assert minutes(60, NRestarts="1") == (0, 0)  # one restart that worked
+    assert minutes(120, NRestarts="2") == (1, 1)
+    assert minutes(240, NRestarts="2", ActiveState="failed") == (3, 1)
+    assert minutes(300, NRestarts="3") == (4, 1)
+    assert minutes(599, NRestarts="3") == (4, 1)  # up, not yet settled
+    assert minutes(600, NRestarts="3") == (0, 0)
+
+
+def test_errors_are_counted_per_service(monkeypatch):
+    line = '{"_SYSTEMD_USER_UNIT":"%s"}\n'
+    printed = line % "pronis-a.service" * 3 + line % "init.scope" + "{}\n"
+    asked = []
+    monkeypatch.setattr(services, "output", lambda argv: asked.append(argv) or printed)
+    assert services.errors()["pronis-a.service"] == 3
+    # `-u 'pronis*'` made journalctl take 18 s of processor time.
+    assert "-u" not in asked[0]
+
+
+def test_a_command_that_cannot_answer_is_none():
+    assert checks.output(["/nonexistent"]) is None
+    assert checks.output(["false"]) is None
+    assert checks.output(["sleep", "5"], timeout_s=0.05) is None
+    assert checks.output(["echo", "a b; c"]) == "a b; c\n"

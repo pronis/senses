@@ -1,0 +1,124 @@
+"""`~/.config/pronis/senses.json`: which checks run on this computer, and the limits it
+changed. Read at each use, so a change needs no restart. A file that cannot be read is an
+error to show, never "nothing is set"."""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import tempfile
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+DEFAULT_PATH = "~/.config/pronis/senses.json"
+
+
+class SettingsError(RuntimeError):
+    """The file is there and cannot be used as it is."""
+
+
+class InvalidChange(ValueError):
+    """What was asked for cannot be set."""
+
+
+def path(env: Mapping[str, str] | None = None) -> Path:
+    env = os.environ if env is None else env
+    return Path(env.get("PRONIS_SENSES_SETTINGS") or DEFAULT_PATH).expanduser()
+
+
+def load(file: Path) -> dict[str, Any]:
+    try:
+        raw = file.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    except (OSError, UnicodeDecodeError) as exc:
+        raise SettingsError(f"{file.name} cannot be read: {exc}") from exc
+    try:
+        data = json.loads(raw)
+    except ValueError as exc:
+        raise SettingsError(f"{file.name} is not valid JSON: {exc}") from exc
+    if not isinstance(data, dict) or not isinstance(data.get("checks", {}), dict):
+        raise SettingsError(f"{file.name} is not a JSON object with a `checks` object")
+    return data
+
+
+def save(file: Path, data: dict[str, Any]) -> None:
+    # A linked file keeps its link: the real one is replaced.
+    file = Path(os.path.realpath(file))
+    file.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=file.parent, prefix=f".{file.name}.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            out.write(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+        os.replace(tmp, file)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def of(data: Mapping[str, Any], check: str) -> dict[str, Any]:
+    entry = data.get("checks", {}).get(check)
+    return entry if isinstance(entry, dict) else {}
+
+
+def line(entry: Mapping[str, Any], metric: str, level: str, default: float | None) -> float | None:
+    """A limit as this computer set it, else the check's own. Only a line the check has can be
+    moved, and a value that is not a number leaves it where it was."""
+    limits = entry.get("limits")
+    mine = limits.get(metric) if isinstance(limits, dict) else None
+    value = mine.get(level) if isinstance(mine, dict) else None
+    return default if default is None or not _number(value) else value
+
+
+def change(file: Path, checks: list[dict[str, Any]], asked: Any) -> None:
+    """One change from the panel: a check switched on or off, or its limits moved.
+
+    `checks` is the runner's own list, so only a check that exists, and only a line it has,
+    can be named: the panel can never add a check or a command through here."""
+    if not isinstance(asked, dict) or set(asked) - {"check", "on", "limits"}:
+        raise InvalidChange("send a `check` with `on`, `limits` or both")
+    doc = next((doc for doc in checks if doc["id"] == asked.get("check")), None)
+    if doc is None:
+        raise InvalidChange("no such check")
+    data = load(file)
+    entry = dict(of(data, doc["id"]))
+    if "on" in asked:
+        if not isinstance(asked["on"], bool):
+            raise InvalidChange("`on` is true or false")
+        entry["on"] = asked["on"]
+    if "limits" in asked:
+        entry["limits"] = _limits(doc["rules"], entry.get("limits"), asked["limits"])
+        if not entry["limits"]:
+            del entry["limits"]
+    data["checks"] = {**data.get("checks", {}), doc["id"]: entry}
+    save(file, data)
+
+
+def _limits(rules: list[dict[str, Any]], before: Any, asked: Any) -> dict[str, Any]:
+    if not isinstance(asked, dict):
+        raise InvalidChange("`limits` is an object of metric to its lines")
+    out = dict(before) if isinstance(before, dict) else {}
+    for metric, lines in asked.items():
+        rule = next((rule for rule in rules if rule["metric"] == metric), None)
+        if rule is None:
+            raise InvalidChange(f"this check has no line for {metric!r}")
+        if lines is None:  # back to the check's own
+            out.pop(metric, None)
+            continue
+        has = {level for level in ("warn", "critical") if rule["default"][level] is not None}
+        if not isinstance(lines, dict) or not lines or set(lines) - has:
+            raise InvalidChange(f"{metric} takes {' and '.join(sorted(has))}")
+        if not all(_number(value) and value >= 0 for value in lines.values()):
+            raise InvalidChange("a limit is a number, zero or more")
+        mine = {**(out.get(metric) if isinstance(out.get(metric), dict) else {}), **lines}
+        both = [mine.get(level, rule["default"][level]) for level in ("warn", "critical")]
+        if None not in both and (both[0] < both[1] if rule["below"] else both[0] > both[1]):
+            raise InvalidChange("the warning has to come before the critical line")
+        out[metric] = mine
+    return out
+
+
+def _number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)

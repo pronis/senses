@@ -1,0 +1,469 @@
+"""Runs the checks, holds each number against its lines, and keeps the alerts.
+
+Code decides all of it. One thread owns the alerts; each check reads in a thread of its own,
+so one that hangs is shown as not answering and delays nothing else. An alert lives in memory
+first: when the disk is too full to write the history, the alert about it is still raised.
+"""
+
+from __future__ import annotations
+
+import logging
+import queue
+import sqlite3
+import threading
+import time
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from senses import settings
+from senses.checks import CRITICAL, WARN, Check, Context, Reading, Rule
+from senses.history import DAY_S, History, metric_name
+
+#: How often the panel's copy is written when no alert changed.
+SAVE_S = 15.0
+#: A notice that could not be sent is tried again this much later.
+RETRY_S = 60.0
+#: The runner writes every 15 s; a copy older than this means it is not running.
+STALE_S = 60.0
+#: `also` lets go this far past its line, so the pair does not flap on the second number.
+ALSO_SLACK = 0.1
+
+log = logging.getLogger("senses.health")
+
+
+@dataclass
+class Latch:
+    """Where one rule stands for one subject: since when each line has been crossed, and
+    which of them have been crossed long enough."""
+
+    since: dict[int, float] = field(default_factory=dict)
+    raised: set[int] = field(default_factory=set)
+
+    @property
+    def level(self) -> int:
+        return max(self.raised, default=0)
+
+    def update(
+        self, rule: Rule, lines: Mapping[int, float | None], values: Mapping[str, float], now: float
+    ) -> None:
+        """A number this computer did not give this time leaves the rule as it stood."""
+        value = values.get(rule.metric)
+        other = values.get(rule.also[0]) if rule.also else None
+        if value is None or (rule.also and other is None):
+            return
+        sign = -1 if rule.below else 1
+        for level, line in lines.items():
+            if line is None:
+                self._drop(level)
+                continue
+            reached = sign * value >= sign * line
+            gone = sign * value < sign * line - rule.margin
+            if rule.also and other is not None:
+                second = rule.also[1]
+                reached = reached and sign * other >= sign * second
+                gone = gone or sign * other < sign * second - ALSO_SLACK * abs(second)
+            if reached:
+                self.since.setdefault(level, now)
+            elif gone:
+                self._drop(level)
+            if level in self.since and now - self.since[level] >= rule.hold_s:
+                self.raised.add(level)
+
+    def _drop(self, level: int) -> None:
+        self.since.pop(level, None)
+        self.raised.discard(level)
+
+
+@dataclass
+class Watch:
+    """One check and what the runner knows of it."""
+
+    check: Check
+    on: bool = False
+    started: float | None = None  # the read in flight, if any
+    due: float = float("-inf")
+    at: float | None = None  # wall time of the last answer
+    error: str = ""
+    readings: list[Reading] = field(default_factory=list)
+    latches: dict[tuple[str, str], Latch] = field(default_factory=dict)  # (metric, subject)
+
+    def alert_key(self, rule: Rule, subject: str) -> str:
+        name = f"{self.check.id}.{rule.alert}" if rule.alert else self.check.id
+        return f"{name}:{subject}" if subject else name
+
+
+def _thread(job: Callable[[], None]) -> None:
+    threading.Thread(target=job, daemon=True, name="senses-check").start()
+
+
+class Runner:
+    """`tick()` is called every few seconds by the machine adapter, with its vitals.
+
+    `notify(alert)` sends one notice and says whether it went out.
+    """
+
+    def __init__(
+        self,
+        checks: Sequence[Check],
+        history: History,
+        settings_file: Path,
+        *,
+        root: Path = Path("/"),
+        notify: Callable[[dict[str, Any]], bool] | None = None,
+        start: Callable[[Callable[[], None]], None] = _thread,
+    ) -> None:
+        self._watches = {check.id: Watch(check) for check in checks}
+        self._history = history
+        self._settings_file = settings_file
+        self._settings: dict[str, Any] = {}
+        self._root = root
+        self._notify = notify
+        self._start = start
+        self._answers: queue.SimpleQueue[tuple[str, float, list[Reading] | Exception]]
+        self._answers = queue.SimpleQueue()
+        self._minute: int | None = None
+        self._sums: dict[str, tuple[float, int, float]] = {}
+        self._saved = float("-inf")
+        self._retry: dict[str, float] = {}
+        self._complaints: dict[str, float] = {}
+        self._alerts: dict[str, dict[str, Any]] = {}
+        self._dirty: set[str] = set()
+        self._notices = history.last_notices()
+        for alert in history.alerts(open_only=True, limit=10_000):
+            self._alerts[alert["key"]] = alert
+            self._restore(alert)
+
+    def _restore(self, alert: dict[str, Any]) -> None:
+        """An alert open when the runner stopped is still standing: its rules pick up where
+        they were, with no second wait and no false "resolved" in between."""
+        watch = self._watches.get(alert["check"])
+        for metric, level in alert["rules"].items() if watch else ():
+            latch = Latch()
+            for line in range(WARN, level + 1):
+                latch.since[line] = float("-inf")
+                latch.raised.add(line)
+            watch.latches[metric, alert["subject"]] = latch
+
+    # -- one tick ----------------------------------------------------------------------------
+
+    def tick(
+        self, vitals: Mapping[str, Any], now: float | None = None, at: float | None = None
+    ) -> None:
+        now = time.monotonic() if now is None else now
+        at = time.time() if at is None else at
+        self._read_settings(now)
+        for watch in self._watches.values():
+            self._drive(watch, vitals, now)
+        while not self._answers.empty():
+            self._take(*self._answers.get(), now, at)
+        changed = self._judge(at)
+        self._tell(at)
+        self._keep(now, at, changed)
+
+    def _read_settings(self, now: float) -> None:
+        try:
+            self._settings = settings.load(self._settings_file)
+        except settings.SettingsError as exc:
+            # The last good settings stay in force; the panel shows the same sentence.
+            self._complain("settings", now, "%s; keeping the settings read before", exc)
+
+    def _drive(self, watch: Watch, vitals: Mapping[str, Any], now: float) -> None:
+        check = watch.check
+        watch.on = settings.of(self._settings, check.id).get("on", check.on_by_default) is True
+        if not watch.on:
+            watch.readings, watch.error, watch.at = [], "", None
+            watch.latches.clear()
+            watch.due = float("-inf")
+            return
+        if watch.started is not None:
+            if now - watch.started > check.timeout_s:
+                watch.error = f"no answer in {check.timeout_s:.0f} s"
+            return  # never a second read behind one that hangs
+        if now < watch.due:
+            return
+        watch.started, watch.due = now, now + check.interval_s
+        ctx = Context(root=self._root, vitals=dict(vitals), past=self._past(check.id), now=now)
+
+        def job() -> None:
+            try:
+                answer: list[Reading] | Exception = list(check.read(ctx))
+            except Exception as exc:  # noqa: BLE001 - a check that breaks is shown, not fatal
+                answer = exc
+            self._answers.put((check.id, now, answer))
+
+        self._start(job)
+
+    def _past(self, check: str) -> Callable[[str, str, float], list[tuple[float, float]]]:
+        path = self._history.path
+
+        def past(metric: str, subject: str, hours: float) -> list[tuple[float, float]]:
+            # Called from the check's own thread, so on a connection of its own.
+            history = History(path)
+            try:
+                since = time.time() - hours * 3600
+                return history.series(metric_name(check, metric, subject), since)
+            finally:
+                history.close()
+
+        return past
+
+    def _take(
+        self, name: str, began: float, answer: list[Reading] | Exception, now: float, at: float
+    ) -> None:
+        watch = self._watches[name]
+        watch.started = None
+        if not watch.on:
+            return  # switched off while it was reading
+        if isinstance(answer, Exception):
+            watch.error = f"{type(answer).__name__}: {answer}"
+            self._complain(name, now, "check %s failed: %s", name, watch.error)
+            return
+        if not answer:
+            watch.error = "not available on this computer"
+            return
+        watch.error, watch.at, watch.readings = "", at, answer
+        entry = settings.of(self._settings, name)
+        for rule in watch.check.rules:
+            lines = self._lines(entry, rule)
+            for reading in answer:
+                latch = watch.latches.setdefault((rule.metric, reading.subject), Latch())
+                latch.update(rule, lines, reading.values, began)
+        here = {reading.subject for reading in answer}
+        for key in [key for key in watch.latches if key[1] not in here]:
+            del watch.latches[key]  # the disk or service is gone, and its alert with it
+        for reading in answer:
+            for metric, value in reading.values.items():
+                if watch.check.metrics[metric].keep:
+                    key = metric_name(name, metric, reading.subject)
+                    total, count, high = self._sums.get(key, (0.0, 0, value))
+                    self._sums[key] = (total + value, count + 1, max(high, value))
+
+    @staticmethod
+    def _lines(entry: Mapping[str, Any], rule: Rule) -> dict[int, float | None]:
+        return {
+            WARN: settings.line(entry, rule.metric, "warn", rule.warn),
+            CRITICAL: settings.line(entry, rule.metric, "critical", rule.critical),
+        }
+
+    # -- alerts ------------------------------------------------------------------------------
+
+    def _judge(self, at: float) -> bool:
+        """Opens, updates and resolves alerts from where the rules stand. True when one
+        opened, resolved or changed level."""
+        standing: dict[str, tuple[Watch, str, list[tuple[int, Rule]]]] = {}
+        for watch in self._watches.values():
+            for rule in watch.check.rules:
+                for (metric, subject), latch in watch.latches.items():
+                    if metric == rule.metric and latch.level:
+                        key = watch.alert_key(rule, subject)
+                        standing.setdefault(key, (watch, subject, []))[2].append(
+                            (latch.level, rule)
+                        )
+        changed = False
+        for key in [key for key in self._alerts if key not in standing]:
+            alert = self._alerts.pop(key)
+            alert["resolved_at"] = at
+            self._save_alert(alert)
+            changed = True
+        for key, (watch, subject, fired) in standing.items():
+            fired.sort(key=lambda pair: -pair[0])
+            level, top = fired[0]
+            alert = self._alerts.get(key)
+            if alert is None:
+                last = self._notices.get(key, (None, 0))
+                alert = self._alerts[key] = {
+                    "id": None, "key": key, "check": watch.check.id, "subject": subject,
+                    "level": 0, "opened_at": at, "critical_at": None, "resolved_at": None,
+                    "notified_at": last[0], "notified_level": last[1], "text": "",
+                }  # fmt: skip
+            text = _words(watch, subject, fired) or alert["text"] or top.title
+            if level != alert["level"]:
+                changed = True
+                if level == CRITICAL:
+                    alert["critical_at"] = at
+            if (level, text) != (alert["level"], alert["text"]):
+                self._dirty.add(key)
+            alert.update(
+                level=level, title=top.title, text=text, remind_s=top.remind_s,
+                rules={rule.metric: at_level for at_level, rule in fired},
+            )  # fmt: skip
+        return changed
+
+    def _tell(self, at: float) -> None:
+        if not self._alerts or self._notify is None:
+            return
+        try:
+            acts = self._history.acts()
+        except sqlite3.Error:
+            acts = {}  # better one notice too many than a full disk nobody hears about
+        for key, alert in self._alerts.items():
+            if quiet(acts.get(key), alert["level"], at) or at < self._retry.get(key, 0):
+                continue
+            last, level = alert["notified_at"], alert["notified_level"]
+            if last is not None and alert["level"] <= level and at - last < alert["remind_s"]:
+                continue
+            try:
+                sent = self._notify(alert)
+            except Exception:  # noqa: BLE001 - the checks outlive a broken notice
+                log.exception("notice for %s failed", key)
+                sent = False
+            if not sent:
+                self._retry[key] = at + RETRY_S
+                continue
+            alert["notified_at"], alert["notified_level"] = at, alert["level"]
+            self._notices[key] = (at, alert["level"])
+            self._dirty.add(key)
+
+    # -- what is written ---------------------------------------------------------------------
+
+    def _keep(self, now: float, at: float, changed: bool) -> None:
+        minute = int(at) // 60
+        if self._minute is not None and minute != self._minute and self._sums:
+            sums, self._sums = self._sums, {}
+            values = {key: (total / n, high) for key, (total, n, high) in sums.items()}
+            before = self._minute * 60
+            self._write(lambda: self._history.add_minute(before, values))
+        self._minute = minute
+        if changed or now - self._saved >= SAVE_S:
+            self._saved = now
+            for key in self._dirty & self._alerts.keys():
+                self._save_alert(self._alerts[key])
+            self._dirty.clear()
+            watches = enumerate(self._watches.values())
+            docs = {watch.check.id: self._doc(watch, order) for order, watch in watches}
+            self._write(lambda: self._history.save_checks(at, docs))
+
+    def _save_alert(self, alert: dict[str, Any]) -> None:
+        self._write(lambda: self._history.save_alert(alert))
+
+    def _write(self, write: Callable[[], None]) -> None:
+        try:
+            write()
+        except sqlite3.Error as exc:
+            self._complain("history", time.monotonic(), "health history not written: %s", exc)
+
+    def _complain(self, about: str, now: float, message: str, *args: object) -> None:
+        """Once an hour per subject: a check that breaks every 5 s is one line, not 17,000."""
+        if now - self._complaints.get(about, float("-inf")) >= 3600:
+            self._complaints[about] = now
+            log.warning(message, *args)
+
+    def _doc(self, watch: Watch, order: int) -> dict[str, Any]:
+        check = watch.check
+        entry = settings.of(self._settings, check.id)
+        level = max((latch.level for latch in watch.latches.values()), default=0)
+        if not watch.on:
+            state = "off"
+        elif watch.error:
+            state = "unavailable"
+        elif watch.at is None:
+            state = "waiting"
+        else:
+            state = {0: "ok", WARN: "warn", CRITICAL: "critical"}[level]
+        return {
+            "id": check.id, "title": check.title, "about": check.about, "order": order,
+            "on": watch.on, "state": state, "error": watch.error, "at": watch.at,
+            "interval_s": check.interval_s,
+            "metrics": {
+                name: {"label": m.label, "unit": m.unit, "keep": m.keep}
+                for name, m in check.metrics.items()
+            },
+            "readings": [
+                {"subject": r.subject, "values": {k: round(v, 2) for k, v in r.values.items()}}
+                for r in watch.readings
+            ],
+            "rules": [
+                {
+                    "metric": rule.metric, "title": rule.title, "below": rule.below,
+                    "hold_s": rule.hold_s,
+                    "warn": lines[WARN], "critical": lines[CRITICAL],
+                    "default": {"warn": rule.warn, "critical": rule.critical},
+                }
+                for rule in check.rules
+                for lines in [self._lines(entry, rule)]
+            ],
+        }  # fmt: skip
+
+
+def _words(watch: Watch, subject: str, fired: list[tuple[int, Rule]]) -> str:
+    """Each rule's own sentence with the numbers as they are now, worst first."""
+    values = next((r.values for r in watch.readings if r.subject == subject), {})
+    said = []
+    for _, rule in fired:
+        try:
+            said.append(rule.text.format(subject=subject, **values))
+        except KeyError:
+            continue  # a number in it is missing this time
+    return "; ".join(said)
+
+
+def quiet(act: Mapping[str, Any] | None, level: int, at: float) -> bool:
+    """Whether the person already said not to be told: snoozed, or expected. Either holds up
+    to the level it was said at, so a warning waved away still speaks up once critical."""
+    return bool(act) and level <= act["level"] and (act["until"] is None or at < act["until"])
+
+
+# -- what the door serves ----------------------------------------------------------------------
+
+
+def view(history: History, settings_file: Path, at: float | None = None) -> dict[str, Any]:
+    """Everything the panel shows, off the history file: the runner is another process."""
+    at = time.time() if at is None else at
+    written, checks = history.checks()
+    for check in checks:
+        for reading in check["readings"]:
+            reading["lines"] = {}
+            for metric in reading["values"]:
+                if check["metrics"][metric]["keep"]:
+                    name = metric_name(check["id"], metric, reading["subject"])
+                    reading["lines"][metric] = {
+                        "day": [(t, round(v, 2)) for t, v in history.series(name, at - DAY_S)],
+                        "normal": history.normal(name, at),
+                    }
+    try:
+        settings.load(settings_file)
+        problem = ""
+    except settings.SettingsError as exc:
+        problem = str(exc)
+    acts = history.acts()
+    alerts = history.alerts()
+    for alert in alerts:
+        act = acts.get(alert["key"])
+        silent = alert["resolved_at"] is None and quiet(act, alert["level"], at)
+        alert["state"] = (
+            "resolved" if alert["resolved_at"] is not None
+            else "open" if not silent
+            else "expected" if act["until"] is None else "snoozed"
+        )  # fmt: skip
+        alert["until"] = act["until"] if silent else None
+    return {
+        "running": written is not None and at - written < STALE_S,
+        "at": written,
+        "settings_error": problem,
+        "checks": checks,
+        "alerts": alerts,
+    }
+
+
+def act(history: History, asked: Any, at: float | None = None) -> None:
+    """What the person said of one open alert: `snooze` for some hours, `expected`, or `undo`."""
+    at = time.time() if at is None else at
+    if not isinstance(asked, dict) or set(asked) - {"key", "action", "hours"}:
+        raise settings.InvalidChange("send a `key`, an `action`, and `hours` for a snooze")
+    alerts = {alert["key"]: alert for alert in history.alerts(open_only=True, limit=10_000)}
+    alert = alerts.get(asked.get("key"))
+    if alert is None:
+        raise settings.InvalidChange("no such open alert")
+    action, hours = asked.get("action"), asked.get("hours", 24)
+    if action == "undo":
+        history.act(alert["key"], 0)
+    elif action == "expected":
+        history.act(alert["key"], alert["level"])
+    elif action == "snooze":
+        if isinstance(hours, bool) or not isinstance(hours, (int, float)) or not 0 < hours <= 720:
+            raise settings.InvalidChange("`hours` is a number from 0 to 720")
+        history.act(alert["key"], alert["level"], at + hours * 3600)
+    else:
+        raise settings.InvalidChange("`action` is snooze, expected or undo")

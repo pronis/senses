@@ -28,6 +28,8 @@ Not yet importable from the gateway venv. The decided fix is a `PYTHONPATH` drop
 | adapters | in | each polls its own source and POSTs through the door. `change_gate.py` is the daemon's zero-token filter in front of them. |
 | runtime context | out | `context_files.py` — small current-state files other lanes read. |
 | dream gate | out | `adapters/dream_gate.py` — the AFK gate `pronis/background/dream_tick.py` asks before a dream tick. |
+| health checks | in | `checks/` — a `Check` subclass returns numbers and names their lines; `health.py` does the rest. Run by `adapters/machine.py` on the vitals it already read. |
+| health routes | out | `GET /v1/senses/health`, `POST .../settings`, `POST .../alerts`, for the `surface` token only. The door reads what the runner wrote in `health.db`; it writes only `senses.json` and the person's word on an alert. |
 | Matrix | in/out | `matrix/channel.py` on matrix-nio, registered into upstream's `ChannelRegistry`; go/no-go still open. |
 
 ## Modules
@@ -44,6 +46,11 @@ Not yet importable from the gateway venv. The decided fix is a `PYTHONPATH` drop
 | `src/senses/auth.py` | shared-local-token check (Spec 2 rule 5) |
 | `src/senses/config.py` | environment plus the one shared secret file |
 | `src/senses/plugin.py` | the module name the plugin loader imports |
+| `src/senses/checks/` | the check contract and the core checks: disk, memory, heat, services |
+| `src/senses/health.py` | runs the checks, holds numbers against their lines, keeps the alerts; the panel's view |
+| `src/senses/history.py` | `health.db`: minutes, hours, the normal range, alerts |
+| `src/senses/settings.py` | `~/.config/pronis/senses.json`, the only writer of it |
+| `adapters/machine.py` | the machine vitals, and the loop the health checks run in |
 | `adapters/dream_gate.py` | the AFK gate for the background dream tick |
 | `matrix/channel.py`, `matrix/plugin.py` | the real Matrix channel, held out of `modules` |
 

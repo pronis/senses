@@ -8,6 +8,9 @@ the battery running low, the box going onto battery or mains, the NVIDIA card
 waking or sleeping. Each alarm clears only past a margin below its line, so a
 reading hovering at the threshold does not flap.
 
+The same readings feed the health checks (`senses.health`), which run beside this poll and
+keep their own history and alerts.
+
 House rule + PRD R12: a reading the box does not offer (no battery, no NVIDIA
 card, the RAPL counter root-only) is left out, never estimated. The GPU's
 temperature is not read: nvidia-smi wakes the card, sysfs `runtime_status` does not.
@@ -18,6 +21,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import sqlite3
 import time
 import urllib.error
 import urllib.request
@@ -26,7 +30,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from senses import context_files
+from senses import checks, context_files
+from senses.health import Runner
+from senses.history import History
 
 SOURCE = "machine"
 DEFAULT_POLL_S = 5.0
@@ -237,10 +243,40 @@ def run(poll_s: float = DEFAULT_POLL_S) -> None:
     ingest_url = f"http://{config.host}:{config.port}"
     limits = Limits.from_env()
     state = MachineState()
+    health = Health(config)
     log.info("machine polling every %ss, %s -> %s/v1/senses/event", poll_s, limits, ingest_url)
     while True:
         poll_once(Path("/"), ingest_url, token_for(config.tokens, SENSES), state, limits)
+        health.tick(state.last)
         time.sleep(poll_s)
+
+
+class Health:
+    """The checks' runner, opened when it can be and never in the way of the vitals: a fault
+    in it is logged and tried again, and the poll goes on."""
+
+    RETRY_S = 60.0
+
+    def __init__(self, config: Any) -> None:
+        self._config = config
+        self._runner: Runner | None = None
+        self._retry_at = float("-inf")
+
+    def tick(self, vitals: dict[str, Any]) -> None:
+        if time.monotonic() < self._retry_at:
+            return
+        try:
+            if self._runner is None:
+                self._runner = Runner(
+                    checks.core(), History(self._config.health_path),
+                    Path(self._config.settings_path),
+                )  # fmt: skip
+            self._runner.tick(vitals)
+        except Exception as exc:  # noqa: BLE001 - see the class
+            log.warning("health checks stopped, trying again in a minute: %s", exc,
+                        exc_info=not isinstance(exc, (OSError, sqlite3.Error)))  # fmt: skip
+            self._runner = None
+            self._retry_at = time.monotonic() + self.RETRY_S
 
 
 def main() -> int:

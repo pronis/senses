@@ -1,0 +1,453 @@
+"""The runner and its alerts: raise, hold, clear, remind, survive a restart; then the door."""
+
+import json
+import threading
+import time
+from contextlib import closing
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+from test_ingest import post, running
+
+from senses import health, settings
+from senses.checks import CRITICAL, WARN, Check, Metric, Reading, Rule
+from senses.config import Config
+from senses.health import Runner, view
+from senses.history import DAY_S, History
+
+AT = 1_800_000_000.0  # a wall time; the runner's own clock starts at 0
+
+
+class Space(Check):
+    id, title, about = "space", "Space", "Free space."
+    interval_s = 10
+    metrics = {"free": Metric("Free", "%"), "other": Metric("Other", keep=False)}
+    rules = (
+        Rule("free", "Nearly full", "{free:.0f}% left on {subject}", warn=10, critical=5,
+             below=True, margin=2, remind_s=3600),
+    )  # fmt: skip
+
+    def __init__(self):
+        self.now = {"/": {"free": 50.0}}
+
+    def read(self, ctx):
+        if isinstance(self.now, Exception):
+            raise self.now
+        return [Reading(dict(values), subject) for subject, values in self.now.items()]
+
+
+class Box:
+    """A runner on a fake clock, with its notices."""
+
+    def __init__(self, tmp_path, *checks, start=lambda job: job()):
+        self.path, self.file = tmp_path / "health.db", tmp_path / "senses.json"
+        self.checks, self.start = checks, start
+        self.sent, self.works, self.clock = [], True, 0.0
+        self.boot()
+
+    def boot(self):
+        self.history = History(self.path)
+        self.runner = Runner(self.checks, self.history, self.file, notify=self.notify,
+                             start=self.start)  # fmt: skip
+
+    def notify(self, alert):
+        if self.works:
+            self.sent.append((alert["key"], alert["level"], alert["text"]))
+        return self.works
+
+    def tick(self, seconds=10.0):
+        self.clock += seconds
+        self.runner.tick({}, now=self.clock, at=AT + self.clock)
+
+    def view(self):
+        return view(self.history, self.file, AT + self.clock)
+
+    def states(self):
+        return {check["id"]: check["state"] for check in self.view()["checks"]}
+
+
+@pytest.fixture
+def space():
+    return Space()
+
+
+@pytest.fixture
+def box(tmp_path, space):
+    return Box(tmp_path, space)
+
+
+def test_an_alert_opens_worsens_and_resolves_without_flapping(box, space):
+    for free, level in [(50, 0), (10, WARN), (11, WARN), (12, WARN), (5, CRITICAL), (6, CRITICAL),
+                        (8, WARN), (12.1, 0), (11, 0)]:  # fmt: skip
+        space.now = {"/": {"free": free}}
+        box.tick()
+        (alert, *rest) = box.history.alerts(open_only=True) or [{"level": 0}]
+        assert (alert["level"], rest) == (level, []), free
+
+    assert box.sent == [("space:/", WARN, "10% left on /"), ("space:/", CRITICAL, "5% left on /")]
+    (alert,) = box.view()["alerts"]
+    assert alert["state"] == "resolved"
+    assert box.states() == {"space": "ok"}
+
+
+def test_a_rule_waits_its_hold_and_a_short_dip_under_the_line_does_not_restart_it(tmp_path):
+    space = Space()
+    space.rules = (replace(space.rules[0], hold_s=60),)
+    box = Box(tmp_path, space)
+    for free in (9, 11, 9, 9, 11, 9):  # 11 is inside the margin
+        space.now = {"/": {"free": free}}
+        box.tick()
+    assert box.sent == []
+    box.tick()
+    assert len(box.sent) == 1
+
+
+def test_two_numbers_together(tmp_path):
+    space = Space()
+    space.rules = (replace(space.rules[0], also=("other", 100)),)
+    box = Box(tmp_path, space)
+    for other, count in [(500, 0), (None, 0), (100, 1), (105, 1), (111, 1)]:
+        space.now = {"/": {"free": 8} | ({} if other is None else {"other": other})}
+        box.tick()
+        assert len(box.sent) == count, other
+    assert box.history.alerts(open_only=True) == []
+
+
+def test_a_persisting_alert_reminds_and_a_returning_one_does_not_nag(box, space):
+    space.now = {"/": {"free": 8}}
+    box.tick()
+    box.tick(1800)
+    assert len(box.sent) == 1
+    for free in (50, 8):  # gone and back within the hour
+        space.now = {"/": {"free": free}}
+        box.tick()
+    assert len(box.sent) == 1
+    box.tick(1800)
+    assert len(box.sent) == 2
+
+
+def test_a_notice_that_could_not_go_out_is_tried_again(box, space):
+    space.now, box.works = {"/": {"free": 8}}, False
+    box.tick()
+    box.works = True
+    box.tick()
+    assert box.sent == []
+    box.tick(60)
+    assert len(box.sent) == 1
+
+
+def test_a_restart_keeps_the_alert_its_hold_and_its_notice(tmp_path, space):
+    space.rules = (replace(space.rules[0], hold_s=60),)
+    box = Box(tmp_path, space)
+    space.now = {"/": {"free": 9}}
+    box.tick()
+    box.tick(60)
+    (before,) = box.history.alerts(open_only=True)
+    box.history.close()
+
+    space.now = {"/": {"free": 11}}  # inside the margin: still standing, not raised anew
+    box.boot()
+    box.tick()
+
+    (after,) = box.history.alerts(open_only=True)
+    assert (after["id"], after["opened_at"]) == (before["id"], before["opened_at"])
+    assert len(box.history.alerts()) == len(box.sent) == 1
+
+
+def test_each_subject_has_its_own_alert_and_one_that_is_gone_resolves(box, space):
+    space.now = {"/": {"free": 8}, "/home": {"free": 4}}
+    box.tick()
+    assert {key for key, *_ in box.sent} == {"space:/", "space:/home"}
+    space.now = {"/": {"free": 8}}
+    box.tick()
+    assert [a["key"] for a in box.history.alerts(open_only=True)] == ["space:/"]
+
+
+def test_a_missing_number_or_a_failed_read_changes_nothing(box, space):
+    space.now = {"/": {"free": 8}}
+    box.tick()
+    for broken in ({"/": {"other": 1}}, {}, OSError("gone")):
+        space.now = broken
+        box.tick()
+        assert len(box.history.alerts(open_only=True)) == 1
+    box.tick(20)
+    (check,) = box.view()["checks"]
+    assert (check["state"], check["error"]) == ("unavailable", "OSError: gone")
+
+
+def test_a_check_that_hangs_is_shown_and_delays_nobody(tmp_path, space):
+    hung, reads = threading.Event(), []
+
+    class Stuck(Space):
+        id, timeout_s = "stuck", 20
+
+        def read(self, ctx):
+            reads.append(ctx.now)
+            hung.wait(10)
+            return [Reading({"free": 50})]
+
+    box = Box(tmp_path, Stuck(), space, start=health._thread)
+    space.now = {"/": {"free": 8}}
+    deadline = time.monotonic() + 5
+    while (len(box.sent) < 1 or box.clock < 60) and time.monotonic() < deadline:
+        box.tick()
+        time.sleep(0.01)
+    hung.set()
+
+    assert len(box.sent) == 1
+    assert box.states() == {"stuck": "unavailable", "space": "warn"}
+    assert len(reads) == 1  # never a second read behind the first
+
+
+def test_switching_a_check_off_resolves_its_alert_and_stops_reading(box, space):
+    space.now = {"/": {"free": 8}}
+    box.tick()
+    box.file.write_text('{"checks": {"space": {"on": false}}}')
+    box.tick()
+    assert box.history.alerts(open_only=True) == []
+    assert box.states() == {"space": "off"}
+
+
+def test_a_torn_settings_file_is_reported_and_the_last_good_one_stays_in_force(box, space):
+    box.file.write_text('{"checks": {"space": {"limits": {"free": {"warn": 40}}}}}')
+    space.now = {"/": {"free": 30}}
+    box.tick()
+    assert len(box.sent) == 1
+    box.file.write_text('{"checks": {"sp')
+    box.tick()
+    assert len(box.history.alerts(open_only=True)) == 1
+    assert "not valid JSON" in box.view()["settings_error"]
+
+
+def test_the_alert_is_raised_even_when_the_history_cannot_be_written(box, space, monkeypatch):
+    import sqlite3
+
+    def full(*_):
+        raise sqlite3.OperationalError("database or disk is full")
+
+    for name in ("save_alert", "save_checks", "add_minute", "acts"):
+        monkeypatch.setattr(box.history, name, full)
+    space.now = {"/": {"free": 1}}
+    for _ in range(8):
+        box.tick()
+    assert box.sent == [("space:/", CRITICAL, "1% left on /")]
+
+
+# -- what the person says of an alert ------------------------------------------------------------
+
+
+def test_expected_silences_a_warning_and_not_the_critical_after_it(box, space):
+    space.now = {"/": {"free": 8}}
+    box.tick()
+    health.act(box.history, {"key": "space:/", "action": "expected"}, AT + box.clock)
+    box.tick(7200)
+    assert (len(box.sent), box.view()["alerts"][0]["state"]) == (1, "expected")
+    space.now = {"/": {"free": 4}}
+    box.tick()
+    assert (len(box.sent), box.view()["alerts"][0]["state"]) == (2, "open")
+
+
+def test_a_snooze_ends_and_can_be_taken_back(box, space):
+    space.now = {"/": {"free": 8}}
+    box.tick()
+    health.act(box.history, {"key": "space:/", "action": "snooze", "hours": 2}, AT + box.clock)
+    box.tick(3700)
+    assert (len(box.sent), box.view()["alerts"][0]["state"]) == (1, "snoozed")
+    box.tick(3600)
+    assert len(box.sent) == 2
+    health.act(box.history, {"key": "space:/", "action": "snooze", "hours": 2}, AT + box.clock)
+    health.act(box.history, {"key": "space:/", "action": "undo"}, AT + box.clock)
+    assert box.view()["alerts"][0]["state"] == "open"
+
+
+@pytest.mark.parametrize(
+    "asked",
+    [None, {}, {"key": "nope", "action": "undo"}, {"key": "space:/", "action": "delete"},
+     {"key": "space:/", "action": "snooze", "hours": 0},
+     {"key": "space:/", "action": "snooze", "hours": True},
+     {"key": "space:/", "action": "undo", "more": 1}],
+)  # fmt: skip
+def test_a_request_about_an_alert_that_makes_no_sense_is_refused(box, space, asked):
+    space.now = {"/": {"free": 8}}
+    box.tick()
+    with pytest.raises(settings.InvalidChange):
+        health.act(box.history, asked)
+
+
+# -- history and normal --------------------------------------------------------------------------
+
+
+def test_minutes_become_hours_and_old_ones_go(tmp_path):
+    with closing(History(tmp_path / "h.db")) as history:
+        start = int(AT) // 3600 * 3600
+        for minute in range(60):
+            history.add_minute(start + minute * 60, {"m": (minute, minute + 1)})
+        rows = "SELECT at, mean, high FROM hours"
+        assert history._db.execute(rows).fetchall() == []
+        history.add_minute(start + 3600, {"m": (0, 0)})
+        assert [tuple(r) for r in history._db.execute(rows)] == [(start, 29.5, 60)]
+
+        history.add_minute(start + 20 * DAY_S, {"m": (5, 5)})
+        assert history._db.execute("SELECT count(*) FROM minutes").fetchone()[0] == 1
+        assert history._db.execute("SELECT count(*) FROM hours").fetchone()[0] == 2
+
+
+def test_normal_is_this_hour_of_this_kind_of_day_once_two_weeks_are_in(tmp_path):
+    def local(day, hour):
+        return time.mktime((2026, 11, day, hour, 0, 0, 0, 0, -1))
+
+    with closing(History(tmp_path / "h.db")) as history:
+        # 1 November 2026 is a Sunday. Weekday mornings are busy, weekends and nights are not.
+        def fill(days):
+            for day in days:
+                weekend = time.localtime(local(day, 9)).tm_wday >= 5
+                for hour, value in ((9, 10 if weekend else 100 + day), (3, 1)):
+                    history._db.execute(
+                        "INSERT INTO hours VALUES ('net', ?, ?, ?)", (local(day, hour), value, 0)
+                    )
+
+        fill(range(1, 14))
+        assert history.normal("net", local(16, 9)) == {"learning": True, "days": 13}
+        fill(range(14, 21))
+        weekday = history.normal("net", local(23, 9))
+        assert (weekday["learning"], weekday["days"]) == (False, 20)
+        assert weekday["median"] == 111
+        assert weekday["spread"] == pytest.approx(max(1.4826 * 5, 11.1))
+        assert history.normal("net", local(22, 9))["median"] == 10  # a Sunday
+        assert history.normal("net", local(23, 3))["median"] == 1
+
+
+def test_the_view_carries_each_line_and_its_normal(box):
+    for _ in range(30):
+        box.tick()
+    shown = view(box.history, box.file, AT + box.clock)
+    (reading,) = shown["checks"][0]["readings"]
+    assert reading["values"] == {"free": 50.0}
+    assert reading["lines"]["free"]["normal"] == {"learning": True, "days": 0}
+    assert shown["running"] is True
+    assert view(box.history, box.file, AT + box.clock + 120)["running"] is False
+
+
+# -- settings ------------------------------------------------------------------------------------
+
+RULES = [{"metric": "free", "below": True, "default": {"warn": 10, "critical": 5}},
+         {"metric": "hot", "below": False, "default": {"warn": None, "critical": 95}}]  # fmt: skip
+DOCS = [{"id": "space", "rules": RULES}]
+
+
+def test_a_change_keeps_everything_else_in_the_file(tmp_path):
+    file = tmp_path / "real.json"
+    link = tmp_path / "senses.json"
+    link.symlink_to(file)
+    file.write_text('{"own": [{"kind": "command"}], "checks": {"x": {"on": true}}}')
+
+    settings.change(link, DOCS, {"check": "space", "on": False, "limits": {"free": {"warn": 20}}})
+    settings.change(link, DOCS, {"check": "space", "limits": {"free": {"critical": 8}}})
+
+    assert link.is_symlink()
+    assert json.loads(file.read_text()) == {
+        "own": [{"kind": "command"}],
+        "checks": {
+            "x": {"on": True},
+            "space": {"on": False, "limits": {"free": {"warn": 20, "critical": 8}}},
+        },
+    }
+    settings.change(link, DOCS, {"check": "space", "limits": {"free": None}})
+    assert json.loads(file.read_text())["checks"]["space"] == {"on": False}
+
+
+@pytest.mark.parametrize(
+    "asked",
+    [None, {"check": "nope", "on": True}, {"check": "space", "on": 1},
+     {"check": "space", "command": ["rm"]}, {"check": "space", "limits": {"cpu": {"warn": 1}}},
+     {"check": "space", "limits": {"hot": {"warn": 1}}},
+     {"check": "space", "limits": {"free": {"warn": "9"}}},
+     {"check": "space", "limits": {"free": {"warn": float("nan")}}},
+     {"check": "space", "limits": {"free": {"warn": -1}}},
+     {"check": "space", "limits": {"free": {}}},
+     {"check": "space", "limits": {"free": {"warn": 3}}}],
+)  # fmt: skip
+def test_a_change_the_check_has_no_place_for_is_refused_and_writes_nothing(tmp_path, asked):
+    with pytest.raises(settings.InvalidChange):
+        settings.change(tmp_path / "senses.json", DOCS, asked)
+    assert list(tmp_path.iterdir()) == []
+
+
+# -- the door ------------------------------------------------------------------------------------
+
+TOKENS = {"gateway": "g", "senses": "n", "surface": "s", "evals": "e"}
+
+
+@pytest.fixture
+def door(tmp_path, queue_path, box, space):
+    space.now = {"/": {"free": 8}}
+    box.tick()
+    config = Config(tokens=TOKENS, port=0, queue_path=str(queue_path),
+                    health_path=str(box.path), settings_path=str(box.file))  # fmt: skip
+    with running(config) as server:
+        yield server
+
+
+def get(server, token):
+    import urllib.error
+    import urllib.request
+
+    headers = {"x-pronis-token": token} if token else {}
+    request = urllib.request.Request(server.url + "/v1/senses/health", headers=headers)
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            return response.status, json.load(response)
+    except urllib.error.HTTPError as exc:
+        return exc.code, json.load(exc)
+
+
+SETTINGS, ALERTS = "/v1/senses/health/settings", "/v1/senses/health/alerts"
+
+
+@pytest.mark.parametrize(("token", "status"), [(None, 401), ("x", 401), ("g", 403), ("e", 403),
+                                               ("n", 403), ("s", 200)])  # fmt: skip
+def test_only_the_cockpit_reads_or_changes_health(door, box, token, status):
+    assert get(door, token)[0] == status
+    change = {"check": "space", "on": False}
+    assert post(door, change, token=token, path=SETTINGS)[0] == status
+    undo = {"key": "space:/", "action": "undo"}
+    assert post(door, undo, token=token, path=ALERTS)[0] == status
+    assert box.file.exists() is (status == 200)
+
+
+def test_a_box_still_on_the_shared_token_has_its_panel(box, queue_path):
+    config = Config(tokens={"gateway": "g"}, port=0, queue_path=str(queue_path),
+                    health_path=str(box.path), settings_path=str(box.file))  # fmt: skip
+    with running(config) as server:
+        assert get(server, "g")[0] == 200
+
+
+def test_the_panel_changes_a_limit_and_the_runner_follows(door, box):
+    status, shown = post(door, {"check": "space", "limits": {"free": {"warn": 7}}}, "s", SETTINGS)
+    assert (status, shown["alerts"][0]["state"]) == (200, "open")
+    box.tick(20)
+    box.tick(20)
+    _, shown = get(door, "s")
+    assert shown["alerts"][0]["state"] == "open"  # 8% is inside the margin of 7%
+    post(door, {"check": "space", "limits": {"free": {"warn": 5}}}, "s", SETTINGS)
+    box.tick(20)
+    _, shown = get(door, "s")
+    assert shown["checks"][0]["rules"][0]["warn"] == 5
+    assert shown["alerts"][0]["state"] == "resolved"
+
+
+def test_the_door_says_what_is_wrong(door, box):
+    assert post(door, {"check": "space", "on": "yes"}, "s", SETTINGS) == (
+        400, {"error": "`on` is true or false"},
+    )  # fmt: skip
+    box.file.write_text("{")
+    status, body = post(door, {"check": "space", "on": True}, "s", SETTINGS)
+    assert status == 409 and "not valid JSON" in body["error"]
+    assert box.file.read_text() == "{"  # never written over
+
+
+def test_before_the_first_run_the_panel_hears_that_nothing_runs(tmp_path):
+    with closing(History(tmp_path / "new" / "health.db")) as history:
+        shown = view(history, Path(tmp_path / "none.json"))
+    assert shown == {"running": False, "at": None, "settings_error": "", "checks": [], "alerts": []}
