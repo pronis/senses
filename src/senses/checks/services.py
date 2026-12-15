@@ -1,4 +1,4 @@
-"""Pronis's own services: one that stopped or keeps restarting, and one that logs error after
+"""The system's own services: one that stopped or keeps restarting, and one that logs error after
 error while looking fine."""
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ PROPERTIES = "Id,Type,ActiveState,SubState,NRestarts,TriggeredBy,WantedBy,Condit
 
 class Services(Check):
     id = "services"
-    title = "Pronis services"
+    title = "Background services"
     about = "Services that stopped or keep restarting, and the errors each logged in an hour."
     interval_s = 30.0
     metrics = {
@@ -26,12 +26,12 @@ class Services(Check):
     }
     rules = (
         Rule(
-            "down_min", "A Pronis service is down",
+            "down_min", "A background service is down",
             "{subject} has been stopped or restarting for {down_min:.0f} min",
             warn=1, critical=10, alert="down",
         ),
         Rule(
-            "errors_h", "A Pronis service keeps failing at something",
+            "errors_h", "A background service keeps failing at something",
             "{subject} logged {errors_h:.0f} errors in an hour",
             warn=100, margin=50, alert="errors", remind_s=24 * 3600,
         ),
