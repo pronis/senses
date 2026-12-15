@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 
 from senses.checks import Check, Context, Metric, Reading, Rule
 from senses.checks.network import TIMES
-from senses.checks.wire import counted, default_route
+from senses.checks.wire import counted, default_route, usual_place
 
 SERVER = "https://speed.cloudflare.com"
 DOWN_BYTES, UP_BYTES = 50_000_000, 25_000_000
@@ -26,6 +26,11 @@ HOUR = 5
 AGAIN_S = 3600.0
 #: Usual is the middle of the last two weeks' results, from this many on.
 LEAST_RESULTS = 5
+#: Slow is this many times the usual.
+SLOW = 0.5
+#: Tests a day, failed ones included: each can cost the whole download.
+MOST_TESTS = 3
+WAYS = (("down_mbps", "down_x"), ("up_mbps", "up_x"))
 CHUNK = 1 << 16
 
 
@@ -44,19 +49,19 @@ class Speed(Check):
     metrics = {
         "down_mbps": Metric("Download", "Mbit/s"),
         "up_mbps": Metric("Upload", "Mbit/s"),
-        "down_x": Metric("Download", TIMES, keep=False),
-        "up_x": Metric("Upload", TIMES, keep=False),
+        "down_x": Metric("Download, the better of two tests", TIMES, keep=False),
+        "up_x": Metric("Upload, the better of two tests", TIMES, keep=False),
     }
     rules = (
         Rule(
             "down_x", "Downloads are slower than usual",
             "{down_mbps:.0f} Mbit/s down, {down_x:.1f} times the usual, measured twice",
-            warn=0.5, below=True, hold_s=AGAIN_S + 300, remind_s=24 * 3600,
+            warn=SLOW, below=True, remind_s=24 * 3600,
         ),
         Rule(
             "up_x", "Uploads are slower than usual",
             "{up_mbps:.0f} Mbit/s up, {up_x:.1f} times the usual, measured twice",
-            warn=0.5, below=True, hold_s=AGAIN_S + 300, remind_s=24 * 3600,
+            warn=SLOW, below=True, remind_s=24 * 3600,
         ),
     )  # fmt: skip
 
@@ -64,41 +69,67 @@ class Speed(Check):
         self._server = os.environ.get("PRONIS_SENSES_SPEED_SERVER") or SERVER
         self._last: dict[str, float] | None = None
         self._at = 0.0
-        self._again: float | None = None  # when a slow result is measured once more
+        self._again = False  # a slow result is to be measured once more
         self._not_before = float("-inf")
+        self._tests = (0.0, 0)  # the day, and how many were started in it
 
     def read(self, ctx: Context) -> Iterable[Reading]:
-        wall = time.time()
-        day = day_start(wall)
+        day = day_start(wall := time.time())
         if self._last is None:
-            self._recall(ctx, wall, day)
-        again = self._again is not None and ctx.now >= self._again
-        due = (self._at < day or again) and ctx.now >= self._not_before
+            self._recall(ctx, day)
+        if self._tests[0] != day:
+            self._tests = (day, 0)
+        here = usual_place(ctx.root, default_route(ctx.root))
+        due = (
+            here
+            and (self._at < day or self._again)
+            and ctx.now >= self._not_before
+            and self._tests[1] < MOST_TESTS
+        )
         if due:
             # Whatever happens, not a test every ten minutes.
-            self._not_before, self._again = ctx.now + AGAIN_S, None
+            self._not_before, self._tests = ctx.now + AGAIN_S, (day, self._tests[1] + 1)
             if not (result := measure(ctx, self._server)):
                 raise RuntimeError("too little got through to tell the speed")
-            self._last, self._at = result, wall
+            self._at = wall
+            self._judge(result, {metric: results(ctx, metric) for metric, _ in WAYS})
         if self._last is None:
-            raise RuntimeError("the last test did not get through; it is tried again in an hour")
-        values = dict(self._last)
-        for metric, times in (("down_mbps", "down_x"), ("up_mbps", "up_x")):
-            results = [value for _, value in ctx.past(metric, "", 14 * 24)]
-            if metric in values and len(results) >= LEAST_RESULTS:
-                values[times] = values[metric] / statistics.median(results)
-        if due and not again and min(values.get("down_x", 1), values.get("up_x", 1)) <= 0.5:
-            self._again = ctx.now + AGAIN_S
-        return [Reading(values, fresh=due)]
+            raise RuntimeError(
+                "the last test did not get through; it is tried again later" if here
+                else "measured only on the network this computer is on most days"
+            )  # fmt: skip
+        return [Reading(self._last, fresh=due)]
 
-    def _recall(self, ctx: Context, wall: float, day: float) -> None:
+    def _judge(
+        self, result: dict[str, float], before: dict[str, list[tuple[float, float]]]
+    ) -> None:
+        """Puts a result beside the usual, together with the one before it: only two slow ones
+        in a row, in the same direction, make a slow line."""
+        self._last, self._again = dict(result), False
+        for metric, times in WAYS:
+            if metric not in result or len(before[metric]) < LEAST_RESULTS:
+                continue
+            usual = statistics.median(value for _, value in before[metric])
+            better = max(result[metric], before[metric][-1][1])
+            self._last[times] = better / usual
+            self._again |= result[metric] / usual <= SLOW < better / usual
+
+    def _recall(self, ctx: Context, day: float) -> None:
         """Today's result, when the runner was restarted since."""
-        found = {
-            metric: past[-1][1] for metric in ("down_mbps", "up_mbps")
-            if (past := ctx.past(metric, "", (wall - day) / 3600))
-        }  # fmt: skip
-        if found:
-            self._last, self._at = found, wall
+        past = {metric: results(ctx, metric) for metric, _ in WAYS}
+        today = {name: found[-1] for name, found in past.items() if found and found[-1][0] >= day}
+        if today:
+            self._at = max(at for at, _ in today.values())
+            self._judge(
+                {name: value for name, (_, value) in today.items()},
+                {name: found[:-1] for name, found in past.items()},
+            )
+            if self._again:
+                self._not_before = ctx.now + AGAIN_S
+
+
+def results(ctx: Context, metric: str) -> list[tuple[float, float]]:
+    return ctx.past(metric, "", 14 * 24)
 
 
 def day_start(wall: float) -> float:
@@ -115,6 +146,7 @@ def measure(ctx: Context, server: str) -> dict[str, float]:
     def on_the_line(way: int) -> Callable[[int], int]:
         """Everything the line carries counts, not this test's share of it: a busy line is
         not a slow one."""
+        # shortcut: a copy to a disk in the same house counts too, and can hide a slow line.
         first = counted(ctx.root, route.device) if route else None
 
         def total(own: int) -> int:
@@ -124,7 +156,10 @@ def measure(ctx: Context, server: str) -> dict[str, float]:
         return total
 
     down = rate(download(server, on_the_line(0)))
-    up = rate(upload(server, on_the_line(1)))
+    try:
+        up = rate(upload(server, on_the_line(1)))
+    except (OSError, http.client.HTTPException):
+        up = None  # the download is measured all the same, and is not done again for it
     return {name: value for name, value in (("down_mbps", down), ("up_mbps", up)) if value}
 
 
@@ -154,7 +189,7 @@ def download(server: str, total: Callable[[int], int]) -> list[tuple[float, int]
         if answer.status != 200:
             raise RuntimeError(f"the speed test's server refused ({answer.status})")
         began, own, marks = time.monotonic(), 0, []
-        while (spent := time.monotonic() - began) < SECONDS and (some := answer.read(CHUNK)):
+        while (spent := time.monotonic() - began) < SECONDS and (some := answer.read1(CHUNK)):
             own += len(some)
             marks.append((spent, total(own)))
         return marks

@@ -2,10 +2,18 @@
 
 from __future__ import annotations
 
+import json
 import socket
 import struct
+import time
 from pathlib import Path
 from typing import NamedTuple
+
+from senses import settings
+from senses.state import state_path
+
+#: Which network this computer is mostly on is told from this many days.
+PLACES_DAYS = 28
 
 
 class Route(NamedTuple):
@@ -40,6 +48,43 @@ def only_ipv6(root: Path) -> bool:
     return default_route(root) is None and any(
         r[0] == "0" * 32 and r[1] == "00" and r[4] != "0" * 32 for r in routes
     )
+
+
+def usual_place(root: Path, route: Route | None) -> bool:
+    """Whether this is the network the computer is on most days. What is usual was learned
+    there, and says nothing about a phone's hotspot or another home."""
+    if route is None:
+        return True
+    place = route.device
+    if route.router:
+        if (hardware := _hardware(root, route)) is None:
+            return False  # the router has not answered yet
+        place = f"{route.device} {hardware}"
+    file, now = state_path("networks.json"), time.time()
+    try:
+        days = {name: set(seen) for name, seen in json.loads(file.read_text()).items()}
+    except (OSError, ValueError, TypeError, AttributeError):
+        days = {}  # learned again within a day
+    today = time.strftime("%Y-%m-%d", time.localtime(now))
+    if today not in days.get(place, ()):
+        days.setdefault(place, set()).add(today)
+        since = time.strftime("%Y-%m-%d", time.localtime(now - PLACES_DAYS * 86400))
+        days = {name: {day for day in seen if day > since} for name, seen in days.items()}
+        settings.save(file, {name: sorted(seen) for name, seen in days.items() if seen})
+    return len(days[place]) == max(len(seen) for seen in days.values())
+
+
+def _hardware(root: Path, route: Route) -> str | None:
+    """The router's hardware address: 192.168.1.1 is a router in half the homes there are."""
+    try:
+        lines = (root / "proc/net/arp").read_text().splitlines()[1:]
+    except OSError:
+        return None
+    for line in lines:
+        fields = line.split()
+        if (fields[0], fields[-1]) == (route.router, route.device) and fields[3].strip("0:"):
+            return fields[3]
+    return None
 
 
 def counted(root: Path, device: str) -> tuple[int, int] | None:

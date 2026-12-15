@@ -83,6 +83,7 @@ def line(entry: Mapping[str, Any], metric: str, level: str, default: float | Non
 def as_left(docs: list[dict[str, Any]]) -> dict[str, Any]:
     """The settings the runner went by, read back from what it wrote of each check."""
     return {
+        "own": [json.loads(doc["own"]) for doc in docs if doc.get("own", "").startswith("{")],
         "checks": {
             doc["id"]: {
                 "on": doc["on"], "tell": doc["tell"],

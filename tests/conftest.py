@@ -6,6 +6,14 @@ from senses.queue import SenseQueue
 TOKEN = "shared-local-token"
 
 
+@pytest.fixture(autouse=True)
+def home(tmp_path_factory, monkeypatch):
+    """A home of its own, so no test writes into the state of the computer it runs on."""
+    home = tmp_path_factory.mktemp("home")
+    monkeypatch.setenv("HOME", str(home))
+    return home
+
+
 @pytest.fixture
 def queue_path(tmp_path):
     return tmp_path / "queue.db"

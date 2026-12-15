@@ -68,15 +68,17 @@ class Graphics(Check):
 
 
 def nvidia(root: Path) -> list[Reading]:
-    states = [text(file) for file in (root / "proc/driver/nvidia/gpus").glob("*/power")]
-    awake = [state for state in states if "Video Memory:" in state and "Active" in memory(state)]
-    names = ["NVIDIA"] if len(states) == 1 else [f"NVIDIA {n}" for n in range(1, len(states) + 1)]
-    if not awake:  # or no driver of NVIDIA's own, so no card to name
-        return [Reading({"busy_pct": 0.0, "awake": 0}, subject=name) for name in names]
-    said = output(["nvidia-smi", f"--query-gpu={ASK}", "--format=csv,noheader,nounits"])
-    readings = []
-    for name, line in zip(names, (said or "").strip().splitlines(), strict=False):
-        numbers = [figure(part) for part in line.split(",")]
+    files = sorted((root / "proc/driver/nvidia/gpus").glob("*/power"))
+    readings = []  # none without a driver of NVIDIA's own: no card to name
+    for number, file in enumerate(files, 1):
+        name = "NVIDIA" if len(files) == 1 else f"NVIDIA {number}"
+        if "Active" not in memory(text(file)):
+            readings.append(Reading({"busy_pct": 0.0, "awake": 0}, subject=name))
+            continue
+        # By its place on the bus: without one, every card is asked, the sleeping ones too.
+        said = output(["nvidia-smi", "-i", file.parent.name, f"--query-gpu={ASK}",
+                       "--format=csv,noheader,nounits"])  # fmt: skip
+        numbers = [figure(part) for part in (said or "").strip().split(",")]
         if len(numbers) != 4:
             continue
         celsius, busy, used, total = numbers

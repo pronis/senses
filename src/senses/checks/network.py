@@ -13,13 +13,15 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from senses.checks import Check, Context, Metric, Reading, Rule, output
-from senses.checks.wire import Route, default_route, only_ipv6
+from senses.checks.wire import Route, default_route, only_ipv6, usual_place
 
 #: Cloudflare's resolver: it answers from a data centre near most people.
 OUTSIDE = "1.1.1.1"
 PINGS = 10
 #: Every figure is over this many minutes, so one lost packet or slow answer is not a fault.
 WINDOW = 10
+#: One bad minute stays in the figure for the whole window, so lost packets have to outlast it.
+LOST_S = WINDOW * 60 + 60
 #: A connection this idle says nothing about how much is sent again.
 LEAST_SENT = 1000
 TIMES = "× usual"
@@ -63,7 +65,7 @@ class Network(Check):
         Rule(
             "router_loss_pct", "Your own network loses packets",
             "{router_loss_pct:.0f}% is lost between this computer and your router",
-            warn=3, margin=1, hold_s=300,
+            warn=3, margin=1, hold_s=LOST_S,
         ),
         Rule(
             "router_x", "Your own network is slow",
@@ -83,7 +85,7 @@ class Network(Check):
         Rule(
             "loss_pct", "The internet connection loses packets",
             "{loss_pct:.0f}% is lost on the way to the internet",
-            warn=3, margin=1, hold_s=300,
+            warn=3, margin=1, hold_s=LOST_S,
         ),
         Rule(
             "delay_x", "The internet connection is slow to answer",
@@ -135,19 +137,21 @@ class Network(Check):
             self._near.append(near)
         if far and far.came:
             self._far.append(far)
-        if near and near.came and self._near:
+        if near and near.came:
             values["router_ms"] = statistics.median(a.ms for a in self._near)
             values["router_loss_pct"] = lost(self._near)
-        if online and self._far:
+        if far and far.came:
             values["delay_ms"] = statistics.median(a.ms for a in self._far)
             values["jitter_ms"] = statistics.median(a.spread_ms for a in self._far)
             values["loss_pct"] = lost(self._far)
-        self._against_usual(values, ctx)
+        here = usual_place(ctx.root, route)
+        if here:
+            self._against_usual(values, ctx)
         if (again := self._sent_again(ctx.root)) is not None:
             values["again_pct"] = again
         if route:
             values |= link(ctx.root, route.device)
-        if "link_mbps" in values:
+        if here and "link_mbps" in values:
             before = ctx.past("link_mbps", "", 14 * 24)
             if before and before[-1][0] - before[0][0] > 86400:
                 usual = statistics.median(value for _, value in before)

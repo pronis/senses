@@ -197,6 +197,39 @@ def test_a_missing_number_or_a_failed_read_changes_nothing(box, space):
     assert (check["state"], check["error"]) == ("unavailable", "OSError: gone")
 
 
+OTHER = Rule("other", "Other is high", "{other:.0f}", warn=100)
+
+
+def test_an_alert_ends_once_its_figure_has_been_gone_for_minutes(box, space):
+    """The Wi-Fi signal after the cable went in, the heat of a card that fell asleep: the check
+    answers, and will not give that figure again."""
+    space.rules = (*space.rules, OTHER)
+    space.now = {"/": {"free": 4}}
+    box.tick()
+    space.now = {"/": {"other": 1}}
+    for _ in range(30):
+        box.tick()
+    assert len(box.history.alerts(open_only=True)) == 1
+    box.tick()
+    assert box.history.alerts(open_only=True) == []
+    assert len(box.sent) == 1
+
+
+def test_a_wait_does_not_run_on_while_the_figure_is_gone(tmp_path, space):
+    space.rules = (replace(space.rules[0], hold_s=60), OTHER)
+    box = Box(tmp_path, space)
+    space.now = {"/": {"free": 4}}
+    box.tick()
+    space.now = {"/": {"other": 1}}
+    for _ in range(6):
+        box.tick()
+    space.now = {"/": {"free": 4}}
+    box.tick()
+    assert box.sent == []
+    box.tick(60)
+    assert len(box.sent) == 1
+
+
 def test_a_check_that_hangs_is_shown_and_delays_nobody(tmp_path, space):
     hung, reads = threading.Event(), []
 

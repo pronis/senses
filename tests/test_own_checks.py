@@ -133,6 +133,12 @@ def test_an_alert_stands_through_a_restart_of_the_runner(node):
         ({"title": ""}, "`title` is missing"),
         ({"interval_s": 1}, "`interval_s` is a number, 5 or more"),
         ({"metrics": {}}, "`metrics` names each figure"),
+        ({"rules": [{"title": "t", "text": "t", "warn": 1}]}, "`metric` is missing"),
+        ({"kind": "http"}, "`url` is missing"),
+        ({"rules": [{"metric": "up", "title": "t", "text": "t", "warn": 1},
+                    {"metric": "up", "title": "t", "text": "t", "critical": 2}]}, "two rules"),
+        ({"metrics": {"up": {"label": "Up"},
+                      "low": {"label": "L", "drop_of": "up", "days": 3}}}, "4 or more"),
         ({"rules": [{"metric": "x", "warn": 1}]}, "'x', which is not under `metrics`"),
         ({"rules": [{"metric": "up", "title": "t", "text": "{no}", "warn": 1}]}, "be filled in"),
         ({"rules": [{"metric": "up", "title": "t", "text": "t"}]}, "needs a `warn` or `critical`"),
@@ -148,11 +154,32 @@ def test_an_entry_that_cannot_be_used_says_why_and_stops_nothing_else(node, chan
     assert why in node.check()["error"]
 
 
+def test_a_check_and_its_alert_outlive_a_damaged_file_and_a_restart(node):
+    node.say(quality=0.4, up=True)
+    node.box.tick()
+    node.file.write_text('{"own": [')
+    node.box.boot()
+    node.box.tick(20)
+    (alert,) = node.box.history.alerts(open_only=True)
+    assert (alert["opened_at"], len(node.box.sent)) == (AT + 10, 1)
+    assert node.box.states()["node"] == "critical"
+    assert "own" not in node.check()  # what it runs is no business of the panel
+    node.write()  # repaired, and the entry is gone
+    node.box.tick(20)
+    assert node.box.history.alerts(open_only=True) == []
+
+
+def test_a_broken_entry_does_not_take_a_good_ones_name(node):
+    node.write({**node.entry, "id": "own-2"}, "junk")
+    node.box.tick()
+    assert node.box.states() == {"space": "ok", "own-2": "ok", "own.2": "unavailable"}
+
+
 def test_entries_without_an_id_of_their_own_are_shown_too(node):
     node.write({**node.entry, "id": "space"}, "junk", {**node.entry, "id": "Bad Id"}, node.entry)
     node.box.tick()
     assert node.box.states() == {
-        "space": "ok", "own-1": "unavailable", "own-2": "unavailable", "own-3": "unavailable",
+        "space": "ok", "own.1": "unavailable", "own.2": "unavailable", "own.3": "unavailable",
         "node": "ok",
     }  # fmt: skip
     node.file.write_text('{"own": {}}')
@@ -228,6 +255,15 @@ def test_a_service(monkeypatch, active, sub, running):
     assert "--user" in asked[1]
 
 
+def test_a_service_that_crashes_and_is_started_again_is_not_up(monkeypatch):
+    restarts = iter([3, 3, 4, 5, 5])
+    said = "LoadState=loaded\nActiveState=active\nSubState=running\nNRestarts={}\n"
+    monkeypatch.setattr(own, "output", lambda *_: said.format(next(restarts)))
+    check = own.make({"id": "x", "title": "X", "kind": "unit", "unit": "x.service"})
+    seen = [check.read(Context())[0].values["up"] for _ in range(5)]
+    assert seen == [True, True, False, False, True]
+
+
 def test_a_service_this_computer_does_not_have(monkeypatch):
     monkeypatch.setattr(own, "output", lambda *_: "LoadState=not-found\nActiveState=inactive\n")
     with pytest.raises(RuntimeError, match="no service x.service"):
@@ -250,6 +286,8 @@ def test_a_web_address():
         assert not up({"kind": "http", "url": f"{address}/broken"})
         server.shutdown()
     assert not up({"kind": "http", "url": address, "timeout_s": 1})
+    with pytest.raises(RuntimeError, match="cannot be used"):
+        up({"kind": "http", "url": "http://127.0.0.1:1/a page"})
 
 
 def test_one_that_stops_alerts_and_settles(tmp_path, monkeypatch):

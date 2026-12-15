@@ -29,7 +29,8 @@ ID = re.compile(r"[a-z][a-z0-9-]{0,39}")
 #: Never read as an option by the program it is handed to.
 NAME = re.compile(r"[\w][\w@.:\\-]*")
 LONGEST_S = 60.0
-#: A drop below the usual needs this many days of history to have a usual.
+#: A drop below the usual needs this many days of history to have a usual, and has to look back
+#: further than that or it would know one only now and then.
 LEAST_DAYS = 3
 
 
@@ -64,14 +65,15 @@ class Own(Check):
 def load(
     data: Mapping[str, Any], taken: Iterable[str]
 ) -> dict[str, tuple[str, Callable[[], Check]]]:
-    """Every entry under `own`: its id, what it says as one text, and how to make it."""
+    """Every entry under `own`: its id, what it says as one JSON text, and how to make it. One
+    with no id to go by gets a name no id can be, and the reason in place of the text."""
     found: dict[str, tuple[str, Callable[[], Check]]] = {}
     taken = set(taken)
     for number, entry in enumerate(data.get("own", []), 1):
         name = entry.get("id") if isinstance(entry, dict) else None
         if not isinstance(name, str) or not ID.fullmatch(name) or name in taken or name in found:
             why = f"entry {number} under `own` needs an `id` of its own: small letters, digits, -"
-            spare = f"own-{number}"
+            spare = f"own.{number}"
             found[spare] = (why, lambda spare=spare, why=why: Broken(spare, spare, why))
             continue
         found[name] = (json.dumps(entry, sort_keys=True), lambda entry=entry: make(entry))
@@ -83,7 +85,8 @@ def make(entry: Mapping[str, Any]) -> Check:
         return Own(entry)
     except (ValueError, KeyError, TypeError, IndexError, AttributeError) as exc:
         title = entry.get("title")
-        return Broken(entry["id"], title if isinstance(title, str) else entry["id"], str(exc))
+        why = f"`{exc.args[0]}` is missing" if isinstance(exc, KeyError) else str(exc)
+        return Broken(entry["id"], title if isinstance(title, str) else entry["id"], why)
 
 
 # -- the kinds: each sets the check's figures and lines, and returns how to read them ------------
@@ -107,10 +110,12 @@ def _running(check: Own, entry: Mapping[str, Any], what: str, label: str = "Runn
 def _unit(check: Own, entry: Mapping[str, Any], wait: float) -> Ask:
     name = _name(entry, "unit")
     whose = [] if entry.get("system") is True else ["--user"]
-    _running(check, entry, f"The service {name} is not running")
+    _running(check, entry, f"The service {name} is not running, or keeps restarting")
+    started: list[int] = []
 
     def ask(ctx: Context) -> dict[str, float]:
-        argv = ["systemctl", *whose, "show", name, "-p", "LoadState,ActiveState,SubState"]
+        asked = "LoadState,ActiveState,SubState,NRestarts"
+        argv = ["systemctl", *whose, "show", name, "-p", asked]
         said = output(argv, wait)
         if said is None:
             raise RuntimeError("systemctl does not answer")
@@ -118,7 +123,11 @@ def _unit(check: Own, entry: Mapping[str, Any], wait: float) -> Ask:
         if state.get("LoadState") == "not-found":
             raise RuntimeError(f"this computer has no service {name}")
         up = state.get("ActiveState") in ("active", "activating", "reloading", "refreshing")
-        return {"up": up and state.get("SubState") != "auto-restart"}
+        # One that crashes every few seconds is mostly seen while it is up.
+        restarts = int(state.get("NRestarts") or 0)
+        again = bool(started) and restarts > started[-1]
+        started[:] = [restarts]
+        return {"up": up and not again and state.get("SubState") != "auto-restart"}
 
     return ask
 
@@ -154,6 +163,8 @@ def _http(check: Own, entry: Mapping[str, Any], wait: float) -> Ask:
             request = urllib.request.Request(url, headers={"user-agent": "desktop-senses"})
             with urllib.request.urlopen(request, timeout=wait):  # noqa: S310 - checked above
                 return {"up": True, "ms": 1000 * (time.monotonic() - began)}
+        except http.client.InvalidURL as exc:
+            raise RuntimeError(f"`url` cannot be used: {exc}") from None
         except (urllib.error.URLError, OSError, http.client.HTTPException):
             return {"up": False}
 
@@ -173,12 +184,15 @@ def _command(check: Own, entry: Mapping[str, Any], wait: float) -> Ask:
         for name, m in described.items()
     }
     drops = {
-        name: (m["drop_of"], _number(m, "days", 7.0, least=LEAST_DAYS))
+        name: (m["drop_of"], _number(m, "days", 7.0, least=LEAST_DAYS + 1))
         for name, m in described.items() if "drop_of" in m
     }  # fmt: skip
     if not {of for of, _ in drops.values()} <= set(described) - set(drops):
         raise ValueError("`drop_of` is another figure the command prints")
     check.rules = tuple(_rule(rule, check.metrics) for rule in entry.get("rules", []))
+    about = [rule.metric for rule in check.rules]
+    if twice := next((metric for metric in about if about.count(metric) > 1), None):
+        raise ValueError(f"two rules are about {twice!r}: put `warn` and `critical` in one")
     check.learns = True
 
     def ask(ctx: Context) -> dict[str, float]:

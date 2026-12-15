@@ -33,6 +33,9 @@ AGAIN_S = 3600.0
 STALE_S = 60.0
 #: `also` lets go this far past its line, so the pair does not flap on the second number.
 ALSO_SLACK = 0.1
+#: A figure this long gone from a check that still answers (the Wi-Fi signal, on a cable) takes
+#: its alert with it.
+GONE_S = 300.0
 
 log = logging.getLogger("senses.health")
 
@@ -44,6 +47,9 @@ class Latch:
 
     since: dict[int, float] = field(default_factory=dict)
     raised: set[int] = field(default_factory=set)
+    #: Since when, and in how many answers running, the figure has been missing.
+    gone_since: float = 0.0
+    missed: int = 0
 
     @property
     def level(self) -> int:
@@ -52,11 +58,20 @@ class Latch:
     def update(
         self, rule: Rule, lines: Mapping[int, float | None], values: Mapping[str, float], now: float
     ) -> None:
-        """A number this computer did not give this time leaves the rule as it stood."""
+        """A number this computer did not give this once leaves the rule as it stood. Missing
+        twice it starts a wait again, and missing for `GONE_S` it ends the alert."""
         value = values.get(rule.metric)
         other = values.get(rule.also[0]) if rule.also else None
         if value is None:
+            self.gone_since = self.gone_since if self.missed else now
+            self.missed += 1
+            if self.missed > 1:
+                over = now - self.gone_since >= GONE_S
+                for level in list(self.since):
+                    if over or level not in self.raised:
+                        self._drop(level)
             return
+        self.missed = 0
         sign = -1 if rule.below else 1
         shipped = {WARN: rule.warn, CRITICAL: rule.critical}
         for level, line in lines.items():
@@ -67,9 +82,7 @@ class Latch:
             # to alert sooner is what they asked for, and counts without it.
             own = shipped[level]
             also = None if own is not None and sign * line < sign * own else rule.also
-            if also and other is None:
-                continue
-            reached = sign * value >= sign * line
+            reached = sign * value >= sign * line and not (also and other is None)
             gone = sign * value < sign * line - rule.margin
             if also and other is not None:
                 second = also[1]
@@ -148,7 +161,8 @@ class Runner:
         self._notices = history.last_notices()
         self._core = tuple(self._watches)
         with suppress(settings.SettingsError):
-            self._add_own(settings.load(settings_file))
+            self._settings = settings.load(settings_file)
+        self._add_own(self._settings)
         for alert in history.alerts(open_only=True, limit=10_000):
             self._alerts[alert["key"]] = alert
             self._restore(alert)
@@ -444,6 +458,7 @@ class Runner:
             "id": check.id, "title": check.title, "about": check.about, "order": order,
             "on": watch.on, "state": state, "error": watch.error, "at": watch.at,
             "interval_s": check.interval_s, "blames": check.blames, "tell": settings.tell(entry),
+            "own": watch.entry,
             "metrics": {
                 name: {"label": m.label, "unit": m.unit, "keep": m.keep}
                 for name, m in check.metrics.items()
@@ -496,6 +511,7 @@ def view(history: History, settings_file: Path, at: float | None = None) -> dict
     except settings.SettingsError as exc:
         problem = str(exc)
     for check in checks:
+        check.pop("own", None)  # the runner's: a command can hold what the panel has no need of
         for reading in check["readings"]:
             reading["lines"] = {}
             for metric in reading["values"]:
