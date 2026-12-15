@@ -471,6 +471,9 @@ def test_a_real_download_and_upload_are_measured_and_no_name_is_given(tmp_path, 
     (reading,) = Speed().read(Context(root=tmp_path))
     assert reading.fresh
     assert reading.values["down_mbps"] > 0 and reading.values["up_mbps"] > 0
+    until = time.monotonic() + 5
+    while len(server.asked) < 2 and time.monotonic() < until:
+        time.sleep(0.01)  # an upload does not wait for an answer, so it can end before it is noted
     assert [(way, size) for way, size, _ in server.asked] == [
         ("down", 2_000_000), ("up", 1_000_000)
     ]  # fmt: skip
