@@ -480,7 +480,8 @@ def test_a_server_that_refuses_all_day_is_asked_three_times(tmp_path, server):
     assert len(server.asked) == 3
 
 
-def test_a_refused_upload_does_not_repeat_the_download(tmp_path, server):
+def test_a_refused_upload_does_not_repeat_the_download(tmp_path, server, monkeypatch):
+    monkeypatch.setattr(speed, "UP_BYTES", 50_000_000)  # more than the two sockets hold unread
     server.refuses_uploads, check = True, Speed()
     for now in range(0, 8 * 3600, 600):
         values = only(check, Context(root=tmp_path, now=now))
