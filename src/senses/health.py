@@ -8,14 +8,13 @@ first: when the disk is too full to write the history, the alert about it is sti
 from __future__ import annotations
 
 import logging
-import math
 import queue
 import sqlite3
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import closing, suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +35,8 @@ AGAIN_S = 3600.0
 STALE_S = 60.0
 #: `also` lets go this far past its line, so the pair does not flap on the second number.
 ALSO_SLACK = 0.1
+#: Past this it is no figure of a computer, and the sum of a minute has to stay a number.
+LARGEST = 1e300
 #: A figure this long gone from a check that still answers (the Wi-Fi signal, on a cable) takes
 #: its alert with it.
 GONE_S = 300.0
@@ -523,16 +524,21 @@ class Runner:
 def _sound(check: Check, answer: Iterable[Reading]) -> list[Reading]:
     """The answer, once everything in it can be judged and kept: what a check gets wrong has
     to end as its own error, not as the runner's."""
-    readings = list(answer)
-    for reading in readings:
-        if not isinstance(reading.subject, str):
-            raise ValueError(f"{reading.subject!r} is no name")
+    sound = []
+    for reading in answer:
+        facts = dict(reading.facts)
+        for text in (reading.subject, *facts, *facts.values()):
+            if not isinstance(text, str):
+                raise ValueError(f"{text!r} is no name")
+            text.encode()  # half a character cannot be written down
         for metric, value in reading.values.items():
             if metric not in check.metrics:
                 raise ValueError(f"it answered with {metric!r}, which is none of its figures")
-            if not isinstance(value, (int, float)) or not math.isfinite(value):
+            if not isinstance(value, (int, float)) or not abs(float(value)) <= LARGEST:
                 raise ValueError(f"{metric!r} is no number")
-    return readings
+        values = {metric: float(value) for metric, value in reading.values.items()}
+        sound.append(replace(reading, values=values, facts=facts))
+    return sound
 
 
 def _words(watch: Watch, subject: str, fired: list[tuple[int, Rule]]) -> str:
@@ -544,7 +550,7 @@ def _words(watch: Watch, subject: str, fired: list[tuple[int, Rule]]) -> str:
     for _, rule in fired:
         try:
             said.append(rule.text.format(subject=subject, **values))
-        except (LookupError, ValueError, TypeError, AttributeError):
+        except Exception:  # noqa: BLE001, S112
             continue  # a number in it is missing this time, or an addon's sentence is wrong
     return "; ".join(said)
 

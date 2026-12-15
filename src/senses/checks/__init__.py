@@ -13,6 +13,7 @@ package adds its own by offering a module with a `checks()` function that return
 from __future__ import annotations
 
 import importlib
+import math
 import subprocess
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -165,17 +166,30 @@ def core() -> list[Check]:
 
 def _judgeable(check: Check) -> None:
     """Says what the runner could not judge by, before it is asked to."""
-    figures = {rule.metric for rule in check.rules} | {r.also[0] for r in check.rules if r.also}
+    words = [check.id, check.title, check.about, check.blames]
+    for name, metric in check.metrics.items():
+        words += [name, metric.label, metric.unit]
+    numbers = [check.interval_s, check.timeout_s]
+    figures = set()
+    for rule in check.rules:
+        words += [rule.metric, rule.title, rule.text, rule.alert]
+        numbers += [rule.margin, rule.hold_s, rule.remind_s]
+        numbers += [line for line in (rule.warn, rule.critical) if line is not None]
+        figures.add(rule.metric)
+        if rule.also:
+            metric, line = rule.also
+            figures.add(metric)
+            numbers.append(line)
+    for word in words:
+        if not isinstance(word, str):
+            raise ValueError(f"the check {check.id} has {word!r} where words belong")
+        word.encode()  # half a character cannot be written down
     if odd := figures - check.metrics.keys():
         raise ValueError(
             f"the check {check.id} has a rule for {min(odd)!r}, which is none of its figures"
         )
-    numbers = [check.interval_s, check.timeout_s]
-    for rule in check.rules:
-        numbers += [rule.margin, rule.hold_s, rule.remind_s, *(rule.also or ())[1:]]
-        numbers += [line for line in (rule.warn, rule.critical) if line is not None]
     for number in numbers:
-        if not isinstance(number, (int, float)):
+        if not isinstance(number, (int, float)) or not math.isfinite(number):
             raise ValueError(f"the check {check.id} has {number!r} where a number belongs")
 
 

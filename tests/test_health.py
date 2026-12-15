@@ -63,6 +63,9 @@ class Box:
     def view(self):
         return view(self.history, self.file, AT + self.clock)
 
+    def open(self):
+        return [alert["key"] for alert in self.view()["alerts"] if alert["state"] == "open"]
+
     def states(self):
         return {check["id"]: check["state"] for check in self.view()["checks"]}
 

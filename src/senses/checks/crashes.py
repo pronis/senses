@@ -16,9 +16,10 @@ CRASHED = "MESSAGE_ID=fc2e22bc6ee647b6b90729ab34a250b1"
 #: Only the system writes here, so the name is the real one and nobody is building it right now.
 #: A program under development crashes all day; those are counted and never named.
 INSTALLED = ("/usr/", "/opt/", "/snap/", "/app/", "/nix/store/", "/var/lib/flatpak/")
-#: What a sandboxed program runs under when it is an app of its own; any other container is a
-#: person's, and /usr in it is not this computer's.
-APPS = ("/app/", "/snap/")
+#: What starts a program shut off from the rest of the disk that is still this computer's: a
+#: shielded service, and an app or a part of one in a sandbox (`bwrap`, `flatpak-bwrap`). Any other
+#: container is a person's, and /usr in it is not this computer's.
+OURS = ("systemd", "init", "bwrap")
 #: These end the way the program they ran did: its crash would be counted twice.
 REPEATS = {"timeout", "strace"}
 
@@ -63,6 +64,13 @@ class Crashes(Check):
             values = {"total": programs.total(), "unnamed": len(found) - programs.total()}
         readings = [Reading({"crashes": n}, p) for p, n in programs.items()]
         ended, up = self._cut_off(), uptime(ctx)
+        # Told since this start, so it is the same one: not again when the journal does not answer
+        # this time, or when the hour reads differently in another time zone.
+        told = (
+            key.partition(":")[2] for key, age in ctx.standing.items()
+            if key.startswith(f"{self.id}.cut_off:") and up is not None and age <= up
+        )  # fmt: skip
+        ended = next(told, ended)
         if ended and up is not None and up < DAY_S:  # after a day it is old news
             readings.append(Reading({"cut_off": 1.0}, ended))
         elif ended is not None:
@@ -102,10 +110,9 @@ def _program(crash: dict) -> str:
     # Missing for a program that was gone too soon, and no text when it is not UTF-8.
     if not isinstance(path, str):
         return ""
-    # A service systemd shields from the rest of the disk looks like a container of systemd's.
     words = outside.split() if isinstance(outside, str) else []
     starter = os.path.basename(words[0]) if words else "systemd"
-    if starter not in ("systemd", "init") and not path.startswith(APPS):
+    if not starter.endswith(OURS) and not path.startswith("/snap/"):
         return ""
     return path.removesuffix(" (deleted)")
 

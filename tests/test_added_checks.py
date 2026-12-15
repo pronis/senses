@@ -74,6 +74,30 @@ def test_another_packages_checks_come_after_the_core_ones(bring):
             "ValueError: the check x has None where a number belongs",
         ),
         ("raise SystemExit(3)", "SystemExit: 3"),
+        (
+            ruled("Rule('n', 'T', 'W', critical=float('inf'))"),
+            "ValueError: the check x has inf where a number belongs",
+        ),
+        (
+            ruled("Rule('n', 'T', 'W', warn=float('nan'))"),
+            "ValueError: the check x has nan where a number belongs",
+        ),
+        (
+            ruled("Rule('n', 'T', 'W')", "title = {1}"),
+            "ValueError: the check x has {1} where words belong",
+        ),
+        (
+            ruled("Rule('n', 'T', 'W')", "about = b'x'"),
+            "ValueError: the check x has b'x' where words belong",
+        ),
+        (
+            ruled("Rule('n', 'T', 'W')", "metrics = {'n': 'N'}"),
+            "AttributeError: 'str' object has no attribute 'label'",
+        ),
+        (
+            ruled("Rule('n', 'T', 'W', also=('n',))"),
+            "ValueError: not enough values to unpack (expected 2, got 1)",
+        ),
     ],
 )
 def test_a_package_that_cannot_be_used_is_shown_with_the_reason_and_stops_no_other(
@@ -127,7 +151,10 @@ def test_a_reading_gives_its_alert_words_and_hears_what_was_called_expected(tmp_
     [
         [Reading({"known": 1.0, "unheard": 1.0})],
         [Reading({"known": None})], [Reading({"known": float("nan")})], ["words"],
-        [Reading({"known": 1.0}, ["a", "list"])],
+        [Reading({"known": 1.0}, ["a", "list"])], [Reading({"known": 1.0}, "a\udcff")],
+        [Reading({"known": 0.0}, "a", facts=None)], [Reading({"known": 0.0}, "a", facts=["x"])],
+        [Reading({"known": 0.0}, "a", facts={"owner": "\udcff"})],
+        [Reading({"known": 10**400})], [Reading({"known": float("inf")})],
     ],
 )  # fmt: skip
 def test_an_answer_that_makes_no_sense_costs_only_its_own_check(tmp_path, monkeypatch, answer):
@@ -136,6 +163,16 @@ def test_an_answer_that_makes_no_sense_costs_only_its_own_check(tmp_path, monkey
     box = Box(tmp_path, odd, fine)
     box.tick()
     assert box.states() == {"arrivals": "unavailable", "apps": "ok"}
+
+
+def test_a_number_too_large_for_the_history_stops_nothing(tmp_path, monkeypatch):
+    odd, fine = Arrivals(), Apps()
+    odd.metrics = {"known": Metric("Seen before")}
+    monkeypatch.setattr(odd, "read", lambda ctx: [Reading({"known": 10**300})])
+    box = Box(tmp_path, odd, fine)
+    for _ in range(8):
+        box.tick()
+    assert box.states() == {"arrivals": "ok", "apps": "ok"}
 
 
 @pytest.mark.parametrize("text", ["{0} up", "{", "{known:d}", "{known.b}", "{gone}"])

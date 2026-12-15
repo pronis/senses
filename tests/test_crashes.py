@@ -114,8 +114,28 @@ def test_each_time_it_goes_down_is_told(computer, monkeypatch):
     computer.box.tick(60)
     computer.last += 7200
     computer.box.runner._watches["crashes"].check = crashes.Crashes()  # started again
-    computer.box.tick(60)
+    computer.box.tick(7200)
     assert len(computer.box.sent) == 2
+
+
+@pytest.mark.parametrize("silent", ["ended", "stopped", "timezone"])
+def test_one_abrupt_end_is_told_once(computer, monkeypatch, silent):
+    """Whatever the journal answers an hour later, and wherever the computer is by then."""
+    computer.ended, computer.stopped = OPENED, ""
+    computer.box.tick(60)
+    (alert,) = computer.box.sent
+    if silent == "timezone":
+        monkeypatch.setattr(crashes.time, "localtime", time.gmtime)
+        monkeypatch.setattr(crashes.time, "strftime", lambda *_: "another hour")
+    else:
+        setattr(computer, silent, None)
+    computer.up(3700)
+    for answer in (None, OPENED):
+        computer.box.runner._watches["crashes"].check = crashes.Crashes()
+        computer.box.tick(60)
+        assert computer.box.open() == [alert[0]]
+        computer.ended, computer.stopped = answer or OPENED, ""
+    assert computer.box.sent == [alert]
 
 
 def test_no_answer_about_crashes_leaves_the_alert_standing(computer):
@@ -135,13 +155,15 @@ def test_a_first_start_without_crashes_is_fine(computer):
 
 
 def test_a_program_in_a_container_is_counted_as_ones_own(computer):
-    computer.found = [("/usr/bin/python3", "/usr/bin/bwrap --new-session")] * 5
+    computer.found = [("/usr/bin/python3", "/usr/bin/containerd-shim-runc-v2 -id 1")] * 4
+    computer.found += [("/app/release", "bash -c ./run")]
     computer.found += [("/usr/bin/cupsd", "/usr/lib/systemd/systemd --user")]  # a shielded service
     computer.found += [("/app/bin/gimp", "/usr/bin/bwrap --args 42")]
+    computer.found += [("/usr/lib/webkit/WebKitWebProcess", "/usr/libexec/flatpak-bwrap --args 4")]
     computer.box.tick(60)
     first, *programs = computer.box.view()["checks"][0]["readings"]
-    assert (first["values"]["total"], first["values"]["unnamed"]) == (2, 5)
-    assert {p["subject"] for p in programs} == {"cupsd", "gimp"}
+    assert (first["values"]["total"], first["values"]["unnamed"]) == (3, 5)
+    assert {p["subject"] for p in programs} == {"cupsd", "gimp", "WebKitWebProcess"}
 
 
 def test_a_computer_that_keeps_no_record_does_not_claim_there_were_none(computer):
