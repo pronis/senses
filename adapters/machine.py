@@ -8,6 +8,9 @@ the battery running low, the box going onto battery or mains, the NVIDIA card
 waking or sleeping. Each alarm clears only past a margin below its line, so a
 reading hovering at the threshold does not flap.
 
+The same readings feed the health checks (`senses.health`), which run beside this poll and
+keep their own history and alerts.
+
 House rule + PRD R12: a reading the box does not offer (no battery, no NVIDIA
 card, the RAPL counter root-only) is left out, never estimated. The GPU's
 temperature is not read: nvidia-smi wakes the card, sysfs `runtime_status` does not.
@@ -18,15 +21,21 @@ from __future__ import annotations
 import json
 import logging
 import os
+import sqlite3
+import subprocess
 import time
 import urllib.error
 import urllib.request
 from collections.abc import Mapping
+from contextlib import suppress
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any
 
-from senses import context_files
+from senses import checks, context_files
+from senses.health import Runner
+from senses.history import History
 
 SOURCE = "machine"
 DEFAULT_POLL_S = 5.0
@@ -41,6 +50,8 @@ URGENCY = {
 }
 
 REQUEST_TIMEOUT_S = 5.0
+#: notify.py waits up to 6 s for the cockpit, then falls back to the desktop.
+NOTICE_TIMEOUT_S = 20.0
 
 log = logging.getLogger("adapters.machine")
 
@@ -237,10 +248,78 @@ def run(poll_s: float = DEFAULT_POLL_S) -> None:
     ingest_url = f"http://{config.host}:{config.port}"
     limits = Limits.from_env()
     state = MachineState()
+    health = Health(config)
     log.info("machine polling every %ss, %s -> %s/v1/senses/event", poll_s, limits, ingest_url)
     while True:
         poll_once(Path("/"), ingest_url, token_for(config.tokens, SENSES), state, limits)
+        health.tick(state.last)
         time.sleep(poll_s)
+
+
+def notice(program: tuple[str, ...], alert: Mapping[str, Any]) -> bool:
+    """One alert on the screen, through the composition's own sender. `ref` gives a later
+    notice of the same alert the same row; the `health:` in `key` is what the cockpit reads to
+    open it as an alert. Run and waited for: whether it went out decides if it is tried again."""
+    name = f"health:{alert['key']}"
+    urgency = "critical" if alert["level"] >= checks.CRITICAL else "normal"
+    argv = [*program, f"--title={alert['title']}", f"--body={alert['text']}",
+            f"--urgency={urgency}", f"--key={name}", f"--ref={name}"]  # fmt: skip
+    try:
+        done = subprocess.run(argv, capture_output=True, text=True, timeout=NOTICE_TIMEOUT_S)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        log.warning("notice for %s not sent: %s", alert["key"], exc)
+        return False
+    if done.returncode:
+        log.warning("notice for %s not sent: %s", alert["key"], done.stderr.strip()[-300:])
+    return done.returncode == 0
+
+
+class Health:
+    """The checks' runner, opened when it can be and never in the way of the vitals: a fault
+    in it is logged and tried again, and the poll goes on."""
+
+    RETRY_S = 60.0
+
+    def __init__(self, config: Any) -> None:
+        self._config = config
+        self._runner: Runner | None = None
+        self._retry_at = float("-inf")
+        self._adrift, self._file_at = False, 0.0
+
+    def _open(self) -> Runner:
+        """On the history file, or in memory until it opens: a disk too full for the file is
+        the one thing that must not go untold."""
+        # shortcut: what the person waved away is not known until the file opens, so after a
+        # start on a full disk an alert can be told once more; read it apart if that annoys.
+        program = self._config.notify
+        runner = partial(Runner, checks.core(), settings_file=Path(self._config.settings_path),
+                         notify=partial(notice, program) if program else None)  # fmt: skip
+        try:
+            opened = runner(history=History(self._config.health_path))
+            self._adrift = False
+        except (OSError, sqlite3.Error) as exc:
+            log.warning("health history cannot be opened, kept in memory until it can: %s", exc)
+            opened = runner(history=History(":memory:"))
+            self._adrift, self._file_at = True, time.monotonic() + self.RETRY_S
+        return opened
+
+    def tick(self, vitals: dict[str, Any]) -> None:
+        if time.monotonic() < self._retry_at:
+            return
+        try:
+            if self._runner is None:
+                self._runner = self._open()
+            elif self._adrift and time.monotonic() >= self._file_at:
+                self._file_at = time.monotonic() + self.RETRY_S
+                with suppress(OSError, sqlite3.Error):
+                    self._runner.move(History(self._config.health_path))
+                    self._adrift = False
+            self._runner.tick(vitals)
+        except Exception as exc:  # noqa: BLE001 - see the class
+            log.warning("health checks stopped, trying again in a minute: %s", exc,
+                        exc_info=not isinstance(exc, (OSError, sqlite3.Error)))  # fmt: skip
+            self._runner = None
+            self._retry_at = time.monotonic() + self.RETRY_S
 
 
 def main() -> int:

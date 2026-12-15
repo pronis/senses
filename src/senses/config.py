@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import ipaddress
 import os
+import shlex
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from senses import settings
 from senses.auth import GATEWAY
 from senses.state import state_path
 
@@ -38,6 +40,11 @@ class Config:
     port: int = DEFAULT_PORT
     queue_path: str = field(default_factory=lambda: str(state_path("queue.db")))
     messenger_apps: tuple[str, ...] = DEFAULT_MESSENGER_APPS
+    health_path: str = field(default_factory=lambda: str(state_path("health.db")))
+    settings_path: str = field(default_factory=lambda: str(settings.path()))
+    #: The program that shows one notice (the composition's machine/notify.py, with its
+    #: interpreter). Empty: alerts are only in the panel.
+    notify: tuple[str, ...] = ()
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> Config:
@@ -50,6 +57,9 @@ class Config:
             port=int(env.get("PRONIS_SENSES_PORT", DEFAULT_PORT)),
             queue_path=env.get("PRONIS_SENSES_QUEUE") or str(state_path("queue.db")),
             messenger_apps=_split_apps(env.get("PRONIS_SENSES_MESSENGER_APPS")),
+            health_path=env.get("PRONIS_SENSES_HEALTH") or str(state_path("health.db")),
+            settings_path=str(settings.path(env)),
+            notify=tuple(shlex.split(env.get("PRONIS_SENSES_NOTIFY") or "")),
         )
 
 

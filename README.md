@@ -46,6 +46,37 @@ The ActivityWatch, watchdog and D-Bus notification adapters live in the `senses-
 
 Every urgency sits under the react band, so a machine event is shown in the cockpit's Senses table and never wakes the agent. A reading the box does not offer (no battery, no NVIDIA card, a root-only RAPL counter) is left out of both, and the GPU's temperature is never read, since `nvidia-smi` wakes the card. Run it with `python -m adapters.machine`.
 
+## Health checks (`senses.checks`, `senses.health`)
+
+The machine adapter also runs the health checks: each reads a few numbers, the runner holds them against their lines, and a line crossed for long enough opens an alert. Code decides all of it; no model is involved. Each check reads in its own thread with a time limit, so one that hangs is shown as not answering and delays nothing else.
+
+| check | reads | warns at | critical at |
+| --- | --- | --- | --- |
+| `disk` | free space per disk, days until full, NVMe temperature | under 10% free | under 5% or 10 GB, or full within 3 days |
+| `memory` | available RAM and swap, time every program stood still, programs closed by earlyoom or the kernel | RAM under 15% and swap under 20% for a minute | a program closed, or 10% of a minute stalled |
+| `heat` | processor temperature and load | 90 °C for 2 minutes | 95 °C for 2 minutes |
+| `services` | Pronis units stopped or restarting, errors each logged in an hour | down for a minute, or 100 errors | down for 10 minutes |
+
+The percentage and days lines of `disk` count only while less than 100 GB is free, the 10 GB line only while less than 10% is, and a partition under 20 GB gets no days. A limit moved to alert sooner than the shipped one counts without such a second condition. A number this computer cannot give is left out, never guessed. `PRONIS_MACHINE_RAM_HIGH_PCT` and `PRONIS_MACHINE_CPU_HOT_C`, when set, move the memory and heat warnings too.
+
+An alert clears once its number is back past the line by a margin. It is notified when it opens and when it turns critical, then at most every 6 hours (disk and service errors: every 24). One that comes back within an hour of ending keeps that wait; after a longer quiet it is notified anew. Snoozed or expected, it stays quiet up to the level it had, so a warning waved away still speaks up once critical.
+
+**To add a check,** subclass `senses.checks.Check`: an `id`, a `title`, its `metrics`, its `rules` and a `read(ctx)` that returns one `Reading` per disk, service or container it looked at. Holding, clearing, reminders, history and the panel row come with it.
+
+An alert is shown as a notice by the program in `PRONIS_SENSES_NOTIFY` (the composition's unit names its `machine/notify.py`); without one, alerts are only in the panel.
+
+`memory` and `heat` name what a terminal tab can be using too much of (`blames`). The cockpit finds the tab and, only where `"tell": true` is set for that check, sends it a message by itself. This service only keeps the switch, which is off by default.
+
+Settings are in `~/.config/pronis/senses.json` (`PRONIS_SENSES_SETTINGS`), read at every poll: `{"checks": {"disk": {"on": true, "limits": {"free_pct": {"warn": 8}}}}}`. A file that is not valid JSON is reported in the panel and never written over; the settings read before it stay in force.
+
+The history is `~/.local/state/pronis/senses/health.db` (`PRONIS_SENSES_HEALTH`), on this computer only: one row a minute for 14 days, hourly means for a year. While the file cannot be opened (a full disk), the checks run and notify from memory and move to it once it opens. Normal is the median and spread for the same hour of the same kind of day (weekday or weekend) over eight weeks, and is marked as learning until 14 days are in.
+
+Three routes on the door serve the cockpit's panel, and only the `surface` token opens them (the shared token on a box that has no per-caller tokens yet):
+
+- `GET /v1/senses/health`: every check with its numbers, lines, last 24 hours and normal, then the alerts.
+- `POST /v1/senses/health/settings` `{"check", "on", "limits", "tell"}`: switches a check, moves a line it already has, or switches `tell`. It cannot add a check or a command.
+- `POST /v1/senses/health/alerts` `{"key", "action", "hours"}`: `snooze`, `expected` or `undo`, for an open alert.
+
 ## The channel bridge and triage (`bridge` extra)
 
 `senses.channel` registers a `senses` channel in OpenJarvis's `ChannelRegistry` from this side — the engine gains it with no edit to its own tree. Point the engine at it:
