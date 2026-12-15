@@ -98,7 +98,8 @@ def test_little_space_is_judged_against_the_size_of_the_disk(
     crossed = []
     for rule in Disk.rules[:2]:
         latch = Latch()
-        latch.update(rule, {1: rule.warn, 2: rule.critical}, values, 0)
+        for moment in (0, rule.hold_s):
+            latch.update(rule, {1: rule.warn, 2: rule.critical}, values, moment)
         crossed += [rule.metric] if latch.level else []
     assert sorted(crossed) == alerts
 
@@ -114,6 +115,30 @@ def test_little_space_is_judged_against_the_size_of_the_disk(
 )
 def test_days_left_needs_a_day_of_history_and_a_disk_that_fills(past, free, days):
     assert disk.days_left(past, free) == days
+
+
+def test_one_large_file_is_not_a_daily_rate():
+    steady = [(hour * 3600, 52.0) for hour in range(30)]
+    assert disk.days_left(steady, 34.0) == disk.NEVER_DAYS  # it came just now
+    dipped = [(at, 34.0 if at > 27 * 3600 else free) for at, free in steady]
+    assert disk.days_left(dipped, 34.0) == disk.NEVER_DAYS  # and stayed for two hours
+    filling = [(hour * 3600, 60.0 - hour) for hour in range(30)]
+    assert disk.days_left(filling, 31.0) == pytest.approx(31 / 24)
+
+
+def test_a_temporary_file_is_not_a_critical_disk_but_the_last_10_gb_are_at_once():
+    percent, size, _ = Disk.rules
+
+    def level(rule, minutes, **values):
+        latch = Latch()
+        for minute in range(minutes):
+            latch.update(rule, {1: rule.warn, 2: rule.critical}, values, minute * 60)
+        return latch.level
+
+    # 2026-12-15: 52 GB free fell to 34 for some minutes while a query sorted on disk.
+    assert level(percent, 5, free_pct=4.6, free_gb=34) == 0
+    assert level(percent, 11, free_pct=4.6, free_gb=34) == 2
+    assert level(size, 1, free_gb=9, free_pct=1.2) == 2
 
 
 # -- memory --------------------------------------------------------------------------------------
@@ -254,7 +279,8 @@ def test_a_limit_moved_to_alert_sooner_counts_as_it_is(metric, line, free, usabl
     rule = next(rule for rule in Disk.rules if rule.metric == metric)
     latch = Latch()
     values = {"free_gb": free, "free_pct": 100 * free / usable}
-    latch.update(rule, {2: line}, values, 0)
+    for moment in (0, rule.hold_s):
+        latch.update(rule, {2: line}, values, moment)
     assert bool(latch.level) is raised
     if raised:  # and it lets go by its own margin alone
         latch.update(rule, {2: line}, {**values, metric: line + rule.margin + 1}, 1)

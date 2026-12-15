@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import os
+import statistics
 from collections.abc import Iterable
+from itertools import combinations
 
 from senses.checks import Check, Context, Metric, Reading, Rule
 
@@ -20,6 +22,8 @@ PLENTY_GB = 100.0
 ROOMY_PCT = 10.0
 #: On a partition smaller than this, one update is a fifth of it: a step, not a rate.
 TREND_LEAST_GB = 20.0
+#: A large temporary file comes and goes within minutes. Under 10 GB there is no time to wait.
+BRIEF_S = 600.0
 
 
 def mounts(root) -> list[str]:
@@ -58,8 +62,8 @@ class Disk(Check):
     rules = (
         Rule(
             "free_pct", "Disk nearly full", "{free_gb:.0f} GB free on {subject} ({free_pct:.0f}%)",
-            warn=10, critical=5, below=True, margin=1, also=("free_gb", PLENTY_GB),
-            remind_s=24 * 3600,
+            warn=10, critical=5, below=True, margin=1, hold_s=BRIEF_S,
+            also=("free_gb", PLENTY_GB), remind_s=24 * 3600,
         ),
         Rule(
             "free_gb", "Disk nearly full", "{free_gb:.0f} GB free on {subject}",
@@ -69,7 +73,8 @@ class Disk(Check):
         Rule(
             "days_left", "Disk filling up",
             "{subject} is full in about {days_left:.0f} days at the current rate",
-            critical=3, below=True, margin=1, also=("free_gb", PLENTY_GB), remind_s=24 * 3600,
+            critical=3, below=True, margin=1, hold_s=BRIEF_S, also=("free_gb", PLENTY_GB),
+            remind_s=24 * 3600,
         ),
     )  # fmt: skip
 
@@ -103,8 +108,11 @@ class Disk(Check):
 def days_left(past: list[tuple[float, float]], free_gb: float) -> float | None:
     if not past or past[-1][0] - past[0][0] < TREND_MIN_S:
         return None
-    (start, then), (end, _) = past[0], past[-1]
-    per_day = (then - free_gb) / ((end - start) / DAY_S)
+    # The middle of the rates between every two moments: one large file that came, or came and
+    # went, changes few of them, where first against last would call it the daily rate.
+    per_day = -statistics.median(
+        (b - a) / (end - start) * DAY_S for (start, a), (end, b) in combinations(past, 2)
+    )
     return min(NEVER_DAYS, free_gb / per_day) if per_day > 0 else NEVER_DAYS
 
 
