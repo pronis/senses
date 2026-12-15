@@ -147,6 +147,7 @@ def output(argv: Sequence[str], timeout_s: float = COMMAND_TIMEOUT_S) -> str | N
 
 
 def core() -> list[Check]:
+    from senses.checks.crashes import Crashes
     from senses.checks.disk import Disk
     from senses.checks.graphics import Graphics
     from senses.checks.heat import Heat
@@ -158,12 +159,15 @@ def core() -> list[Check]:
 
     return [
         Disk(), Memory(), Heat(), Graphics(), Network(), Speed(), Traffic(), Services(),
+        Crashes(),
     ]  # fmt: skip
 
 
 def added(modules: Iterable[str]) -> list[Check]:
     """The checks other packages bring, by module. One that cannot be loaded is shown with the
     reason and costs only itself."""
+    # shortcut: one that hangs while it is imported holds up the runner's start; import it in a
+    # thread with a limit once addons come from people we do not know.
     from senses.checks.own import Broken
 
     found: dict[str, Check] = {check.id: check for check in core()}
@@ -173,6 +177,12 @@ def added(modules: Iterable[str]) -> list[Check]:
             mine = {check.id: check for check in importlib.import_module(name).checks()}
             if twice := sorted(mine.keys() & found.keys()):
                 raise ValueError(f"there is already a check called {twice[0]}")
+            for check in mine.values():
+                if odd := {rule.metric for rule in check.rules} - check.metrics.keys():
+                    raise ValueError(
+                        f"the check {check.id} has a rule for {min(odd)!r}, "
+                        "which is none of its figures"
+                    )
         except Exception as exc:  # noqa: BLE001 - another package's fault stays its own
             spare = name.replace(".", "-")
             mine = {spare: Broken(spare, name, f"{type(exc).__name__}: {exc}")}

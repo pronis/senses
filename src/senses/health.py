@@ -8,11 +8,12 @@ first: when the disk is too full to write the history, the alert about it is sti
 from __future__ import annotations
 
 import logging
+import math
 import queue
 import sqlite3
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import closing, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -26,6 +27,8 @@ from senses.history import DAY_S, History, metric_name
 SAVE_S = 15.0
 #: A notice that could not be sent is tried again this much later.
 RETRY_S = 60.0
+#: More new alerts of one kind than this are one notice: forty would each wait for the last.
+AT_ONCE = 3
 #: An alert back sooner than this is the same trouble, and keeps its reminder's wait; after
 #: that long a quiet it is a new one.
 AGAIN_S = 3600.0
@@ -254,7 +257,7 @@ class Runner:
 
         def job() -> None:
             try:
-                answer: list[Reading] | Exception = list(check.read(ctx))
+                answer: list[Reading] | Exception = _sound(check, check.read(ctx))
             except Exception as exc:  # noqa: BLE001 - a check that breaks is shown, not fatal
                 answer = exc
             self._answers.put((watch, now, answer))
@@ -405,17 +408,32 @@ class Runner:
             acts = self._history.acts()
         except sqlite3.Error:
             acts = {}  # better one notice too many than a full disk nobody hears about
+        due: dict[tuple[str, str, int], list[dict[str, Any]]] = {}
         for key, alert in self._alerts.items():
             if quiet(acts.get(key), alert["level"], at) or at < self._retry.get(key, 0):
                 continue
             last, level = alert["notified_at"], alert["notified_level"]
             if last is not None and alert["level"] <= level and at - last < alert["remind_s"]:
                 continue
-            try:
-                sent = self._notify(alert)
-            except Exception:  # noqa: BLE001 - the checks outlive a broken notice
-                log.exception("notice for %s failed", key)
-                sent = False
+            due.setdefault((alert["check"], alert["title"], alert["level"]), []).append(alert)
+        for alike in due.values():
+            if len(alike) <= AT_ONCE:
+                for alert in alike:
+                    self._send(alert, [alert], at)
+                continue
+            more = f"And {len(alike) - 1} more like it: see the Desktop senses panel."
+            text = alike[0]["text"].strip()
+            text += "" if text.endswith(".") else "."
+            self._send({**alike[0], "text": f"{text} {more}"}, alike, at)
+
+    def _send(self, notice: dict[str, Any], alerts: list[dict[str, Any]], at: float) -> None:
+        try:
+            sent = self._notify is not None and self._notify(notice)
+        except Exception:  # noqa: BLE001 - the checks outlive a broken notice
+            log.exception("notice for %s failed", notice["key"])
+            sent = False
+        for alert in alerts:
+            key = alert["key"]
             if not sent:
                 self._retry[key] = at + RETRY_S
                 continue
@@ -500,6 +518,19 @@ class Runner:
                 for lines in [self._lines(entry, rule)]
             ],
         }  # fmt: skip
+
+
+def _sound(check: Check, answer: Iterable[Reading]) -> list[Reading]:
+    """The answer, once everything in it can be judged and kept: what a check gets wrong has
+    to end as its own error, not as the runner's."""
+    readings = list(answer)
+    for reading in readings:
+        for metric, value in reading.values.items():
+            if metric not in check.metrics:
+                raise ValueError(f"it answered with {metric!r}, which is none of its figures")
+            if not isinstance(value, (int, float)) or not math.isfinite(value):
+                raise ValueError(f"{metric!r} is no number")
+    return readings
 
 
 def _words(watch: Watch, subject: str, fired: list[tuple[int, Rule]]) -> str:

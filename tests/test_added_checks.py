@@ -24,6 +24,9 @@ class Doors(Check):
     def read(self, ctx): return []
 def checks(): return [Doors()]
 """
+RULED = MODULE.format(id="x").replace("import Check", "import Check, Rule").replace(
+    "    def read", "    rules = (Rule('free', 'T', 'W'),)\n    def read"
+)  # fmt: skip
 
 
 @pytest.fixture
@@ -49,6 +52,7 @@ def test_another_packages_checks_come_after_the_core_ones(bring):
         ("raise OSError('no such thing')", "OSError: no such thing"),
         ("x = 1", "AttributeError: module 'doors_b' has no attribute 'checks'"),
         (MODULE.format(id="disk"), "ValueError: there is already a check called disk"),
+        (RULED, "ValueError: the check x has a rule for 'free', which is none of its figures"),
     ],
 )
 def test_a_package_that_cannot_be_used_is_shown_with_the_reason_and_stops_no_other(
@@ -57,7 +61,7 @@ def test_a_package_that_cannot_be_used_is_shown_with_the_reason_and_stops_no_oth
     good = bring("doors_c", MODULE.format(id="doors"))
     broken, doors = checks.added([bring("doors_b", text), good])
     assert (broken.id, doors.id) == ("doors_b", "doors")
-    with pytest.raises(ValueError, match="doors_b|no such thing|already") as said:
+    with pytest.raises(ValueError, match="doors_b|no such thing|already|rule") as said:
         broken.read(None)
     assert str(said.value) == why
 
@@ -95,6 +99,41 @@ def test_a_reading_gives_its_alert_words_and_hears_what_was_called_expected(tmp_
     act(box.history, {"key": "arrivals:backup.service", "action": "expected"})
     box.tick()
     assert list(check.expected) == ["backup.service"]
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        [Reading({"known": 1.0, "unheard": 1.0})],
+        [Reading({"known": None})], [Reading({"known": float("nan")})], ["words"],
+    ],
+)  # fmt: skip
+def test_an_answer_that_makes_no_sense_costs_only_its_own_check(tmp_path, monkeypatch, answer):
+    odd, fine = Arrivals(), Apps()
+    monkeypatch.setattr(odd, "read", lambda ctx: answer)
+    box = Box(tmp_path, odd, fine)
+    box.tick()
+    assert box.states() == {"arrivals": "unavailable", "apps": "ok"}
+
+
+def test_many_new_things_at_once_are_one_notice(tmp_path):
+    check = Arrivals()
+    box = Box(tmp_path, check)
+    check.new = dict.fromkeys(("a", "b", "c"), "")
+    box.tick()
+    assert [text for _, _, text in box.sent] == ["a is new. ", "b is new. ", "c is new. "]
+    box.sent.clear()
+    check.new |= dict.fromkeys((f"run{n}" for n in range(40)), "")
+    box.works = False
+    box.tick()
+    box.works = True
+    box.tick(70)
+    assert box.sent == [
+        ("arrivals:run0", 1, "run0 is new. And 39 more like it: see the Desktop senses panel.")
+    ]
+    box.tick(600)
+    assert len(box.sent) == 1
+    assert len(box.view()["alerts"]) == 43
 
 
 class Apps(Check):
