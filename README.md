@@ -57,7 +57,7 @@ The machine adapter also runs the health checks: each reads a few numbers, the r
 | `heat` | processor temperature and load | 90 °C for 2 minutes | 95 °C for 2 minutes |
 | `services` | Pronis units stopped or restarting, errors each logged in an hour | down for a minute, or 100 errors | down for 10 minutes |
 
-The percentage and days lines of `disk` count only while less than 100 GB is free, the 10 GB line only while less than 10% is, and a partition under 20 GB gets no days. A number this computer cannot give is left out, never guessed. `PRONIS_MACHINE_RAM_HIGH_PCT` and `PRONIS_MACHINE_CPU_HOT_C`, when set, move the memory and heat warnings too.
+The percentage and days lines of `disk` count only while less than 100 GB is free, the 10 GB line only while less than 10% is, and a partition under 20 GB gets no days. A limit moved to alert sooner than the shipped one counts without such a second condition. A number this computer cannot give is left out, never guessed. `PRONIS_MACHINE_RAM_HIGH_PCT` and `PRONIS_MACHINE_CPU_HOT_C`, when set, move the memory and heat warnings too.
 
 An alert clears once its number is back past the line by a margin. It is notified when it opens and when it turns critical, then at most every 6 hours (disk and service errors: every 24). One that comes back within an hour of ending keeps that wait; after a longer quiet it is notified anew. Snoozed or expected, it stays quiet up to the level it had, so a warning waved away still speaks up once critical.
 

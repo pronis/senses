@@ -67,7 +67,8 @@ class Services(Check):
         if open_s is not None and name not in self._trouble and is_down(unit):
             # The runner was restarted; the alert opened after a minute of this trouble. `now`
             # counts from the computer's start: the hours it was off are not the service's.
-            self._trouble[name] = (max(0.0, now - open_s - 60), now)
+            # An open alert stands for a minute at least, also when that start was seconds ago.
+            self._trouble[name] = (min(max(0.0, now - open_s - 60), now - 60), now)
         restarts = int(unit.get("NRestarts") or 0)
         again = restarts > self._restarts.get(name, restarts)
         self._restarts[name] = restarts

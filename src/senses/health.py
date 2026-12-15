@@ -55,17 +55,24 @@ class Latch:
         """A number this computer did not give this time leaves the rule as it stood."""
         value = values.get(rule.metric)
         other = values.get(rule.also[0]) if rule.also else None
-        if value is None or (rule.also and other is None):
+        if value is None:
             return
         sign = -1 if rule.below else 1
+        shipped = {WARN: rule.warn, CRITICAL: rule.critical}
         for level, line in lines.items():
             if line is None:
                 self._drop(level)
                 continue
+            # The second number keeps the shipped line from crying wolf. A line the person moved
+            # to alert sooner is what they asked for, and counts without it.
+            own = shipped[level]
+            also = None if own is not None and sign * line < sign * own else rule.also
+            if also and other is None:
+                continue
             reached = sign * value >= sign * line
             gone = sign * value < sign * line - rule.margin
-            if rule.also and other is not None:
-                second = rule.also[1]
+            if also and other is not None:
+                second = also[1]
                 reached = reached and sign * other >= sign * second
                 gone = gone or sign * other < sign * second - ALSO_SLACK * abs(second)
             if reached:

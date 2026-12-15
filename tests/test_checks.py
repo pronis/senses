@@ -241,6 +241,26 @@ def test_a_restart_of_the_runner_does_not_forget_how_long_a_service_is_down(monk
     assert minutes(5360, standing) == 0
 
 
+@pytest.mark.parametrize(
+    ("metric", "line", "free", "usable", "raised"),
+    [
+        ("free_gb", 100, 90, 742, True),  # 12% free: the line was accepted and never counted
+        ("free_gb", 5, 0.7, 1, False),  # moved to alert later: a small /boot stays quiet
+        ("free_pct", 20, 140, 742, True),
+        ("free_pct", 4, 120, 4000, False),  # 3% of a large disk is still plenty
+    ],
+)
+def test_a_limit_moved_to_alert_sooner_counts_as_it_is(metric, line, free, usable, raised):
+    rule = next(rule for rule in Disk.rules if rule.metric == metric)
+    latch = Latch()
+    values = {"free_gb": free, "free_pct": 100 * free / usable}
+    latch.update(rule, {2: line}, values, 0)
+    assert bool(latch.level) is raised
+    if raised:  # and it lets go by its own margin alone
+        latch.update(rule, {2: line}, {**values, metric: line + rule.margin + 1}, 1)
+        assert not latch.level
+
+
 def test_a_service_repaired_by_a_reboot_is_not_called_down_for_the_night(monkeypatch):
     """An alert open when the computer was switched off: critical, "down for 480 min"."""
     shown = {}
@@ -249,13 +269,14 @@ def test_a_service_repaired_by_a_reboot_is_not_called_down_for_the_night(monkeyp
     )
     standing = {"services.down:pronis-a": 8 * 3600.0}
 
-    def minutes(**over):
+    def minutes(now=120, **over):  # 2 min after the start
         shown["now"] = unit("pronis-a", **over)
-        readings = Services().read(Context(now=120, standing=standing))  # 2 min after the start
+        readings = Services().read(Context(now=now, standing=standing))
         return next(r.values["down_min"] for r in readings if r.subject == "pronis-a")
 
     assert minutes() == 0
     assert minutes(ActiveState="failed") == 2  # still down: since the start, not all night
+    assert minutes(30, ActiveState="failed") == 1  # and its alert stands from the first read
 
 
 def test_errors_are_counted_per_service(monkeypatch):

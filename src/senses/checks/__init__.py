@@ -37,7 +37,7 @@ class Rule:
     A level is raised once the number reaches its line for `hold_s`, and it stays raised until
     the number is back past the line by `margin`, so a reading hovering at a line neither
     flaps nor restarts the wait. `also` is a second number that must be on the bad side of its
-    own line too, in the same direction.
+    own line too, in the same direction; a line the person moved to alert sooner does without it.
     """
 
     metric: str
