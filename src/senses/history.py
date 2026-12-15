@@ -7,6 +7,7 @@ alert and is written only by the door. Two processes open this file, so it is in
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sqlite3
 import statistics
@@ -53,6 +54,11 @@ class History:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._db = sqlite3.connect(self.path, timeout=5, check_same_thread=False)
+        # Checks of this computer's own are in here as they were written, a token in an address
+        # included. Before WAL: its files take this one's permissions.
+        for end in ("", "-wal", "-shm"):  # the last two may be left from before this did it
+            with contextlib.suppress(FileNotFoundError):  # one kept in memory has no file
+                Path(f"{self.path}{end}").chmod(0o600)
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA synchronous=NORMAL")

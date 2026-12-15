@@ -11,7 +11,7 @@ from senses.checks import Check, Context, Metric, Reading, Rule
 class Heat(Check):
     id = "heat"
     title = "Heat"
-    about = "The processor's temperature and load. The NVIDIA card is not read: asking wakes it."
+    about = "The processor's temperature and load."
     interval_s = 5.0
     blames = "cpu"
     metrics = {

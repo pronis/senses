@@ -5,8 +5,9 @@ A check reads; it never decides. `read(ctx)` returns one `Reading` per thing it 
 it cannot give is left out, never guessed. Its `rules` say which numbers matter, and
 `senses.health` applies them, so every check gets the same holding, clearing and reminders.
 
-Core checks are listed in `core()`. Another package adds its own by offering a module with a
-`checks()` function that returns a list of `Check`.
+Core checks are listed in `core()`, and `own` makes the ones a computer adds for itself. Another
+package adds its own by offering a module with a `checks()` function that returns a list of
+`Check`.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ COMMAND_TIMEOUT_S = 8.0
 @dataclass(frozen=True)
 class Metric:
     label: str
+    #: "yes/no" is a state: 1 while it is so, 0 while it is not. Its lines cannot be moved.
     unit: str = ""
     #: Kept in the history, so it gets a 24-hour line and a normal range.
     keep: bool = True
@@ -60,6 +62,8 @@ class Reading:
     values: Mapping[str, float]
     #: Which disk, service or container, when a check looks at several.
     subject: str = ""
+    #: False for figures measured earlier and only shown again: the history has them already.
+    fresh: bool = True
 
 
 @dataclass
@@ -69,8 +73,12 @@ class Context:
     root: Path = Path("/")
     #: The machine adapter's own latest reading, so no vital is read twice.
     vitals: Mapping[str, Any] = field(default_factory=dict)
-    #: `past(metric, subject, hours)` -> [(wall time, value)], oldest first, off the history.
-    past: Callable[[str, str, float], list[tuple[float, float]]] = lambda *_: []
+    #: `past(metric, subject, hours, points)` -> [(wall time, value)], oldest first, off the
+    #: history, averaged down to about `points` (96 unless given).
+    past: Callable[..., list[tuple[float, float]]] = lambda *_: []
+    #: `usual(metric, subject)`: the middle value at this hour of this kind of day, or None
+    #: while that is still being learned.
+    usual: Callable[[str, str], float | None] = lambda *_: None
     #: This check's open alerts, by key: for how many seconds each has been open. What a check
     #: counted itself is gone when the runner restarts; this is not.
     standing: Mapping[str, float] = field(default_factory=dict)
@@ -92,6 +100,9 @@ class Check:
     #: What an agent's terminal tab can be using too much of when this check alerts: "memory",
     #: "cpu", or "" when no tab is the cause. The cockpit finds the tab; nothing here does.
     blames: str = ""
+    #: Its lines may have nothing to judge yet (still learning, a card asleep), and that is
+    #: fine. For any other check it means this computer cannot give the figure.
+    learns: bool = False
     metrics: Mapping[str, Metric] = {}
     rules: Sequence[Rule] = ()
 
@@ -129,8 +140,14 @@ def output(argv: Sequence[str], timeout_s: float = COMMAND_TIMEOUT_S) -> str | N
 
 def core() -> list[Check]:
     from senses.checks.disk import Disk
+    from senses.checks.graphics import Graphics
     from senses.checks.heat import Heat
     from senses.checks.memory import Memory
+    from senses.checks.network import Network
     from senses.checks.services import Services
+    from senses.checks.speed import Speed
+    from senses.checks.traffic import Traffic
 
-    return [Disk(), Memory(), Heat(), Services()]
+    return [
+        Disk(), Memory(), Heat(), Graphics(), Network(), Speed(), Traffic(), Services(),
+    ]  # fmt: skip

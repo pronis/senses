@@ -197,6 +197,39 @@ def test_a_missing_number_or_a_failed_read_changes_nothing(box, space):
     assert (check["state"], check["error"]) == ("unavailable", "OSError: gone")
 
 
+OTHER = Rule("other", "Other is high", "{other:.0f}", warn=100)
+
+
+def test_an_alert_ends_once_its_figure_has_been_gone_for_minutes(box, space):
+    """The Wi-Fi signal after the cable went in, the heat of a card that fell asleep: the check
+    answers, and will not give that figure again."""
+    space.rules = (*space.rules, OTHER)
+    space.now = {"/": {"free": 4}}
+    box.tick()
+    space.now = {"/": {"other": 1}}
+    for _ in range(30):
+        box.tick()
+    assert len(box.history.alerts(open_only=True)) == 1
+    box.tick()
+    assert box.history.alerts(open_only=True) == []
+    assert len(box.sent) == 1
+
+
+def test_a_wait_does_not_run_on_while_the_figure_is_gone(tmp_path, space):
+    space.rules = (replace(space.rules[0], hold_s=60), OTHER)
+    box = Box(tmp_path, space)
+    space.now = {"/": {"free": 4}}
+    box.tick()
+    space.now = {"/": {"other": 1}}
+    for _ in range(6):
+        box.tick()
+    space.now = {"/": {"free": 4}}
+    box.tick()
+    assert box.sent == []
+    box.tick(60)
+    assert len(box.sent) == 1
+
+
 def test_a_check_that_hangs_is_shown_and_delays_nobody(tmp_path, space):
     hung, reads = threading.Event(), []
 
@@ -295,6 +328,42 @@ def test_numbers_with_no_line_among_them_are_not_a_check_that_is_fine(box, space
     assert (check["state"], check["error"]) == (
         "unavailable", "not available on this computer",
     )  # fmt: skip
+
+
+def test_an_alert_ends_also_when_only_numbers_without_a_line_still_come(box, space):
+    """The sensor behind an open heat alert went, and the load still came: it stood for good."""
+    space.now = {"/": {"free": 4}}
+    box.tick()
+    assert box.view()["alerts"][0]["state"] == "open"
+    space.now = {"/": {"other": 3.0}}
+    for _ in range(3):
+        box.tick()
+    assert box.view()["alerts"][0]["state"] == "open"
+    for _ in range(40):
+        box.tick()
+    assert box.view()["alerts"][0]["state"] == "resolved"
+
+
+def test_an_alert_stands_while_the_check_cannot_ask(box, space):
+    """systemctl that does not answer says nothing about the service that was down."""
+    space.now = {"/": {"free": 4}}
+    box.tick()
+    space.now = {}
+    for _ in range(60):
+        box.tick()
+    assert [alert["state"] for alert in box.view()["alerts"]] == ["open"]
+
+
+def test_the_history_is_for_its_owner_alone(tmp_path):
+    before = History(tmp_path / "health.db")  # an earlier version's, killed while it was open
+    before.act("disk", 1)
+    for file in tmp_path.glob("health.db*"):
+        file.chmod(0o644)
+    history = History(tmp_path / "health.db")
+    history.act("disk", 1)
+    files = list(tmp_path.glob("health.db*"))
+    assert len(files) == 3
+    assert {file.stat().st_mode & 0o777 for file in files} == {0o600}
 
 
 def test_a_check_still_reads_when_the_history_cannot_be_opened(box, monkeypatch):
@@ -420,7 +489,11 @@ def test_the_view_carries_each_line_and_its_normal(box):
 
 RULES = [{"metric": "free", "below": True, "default": {"warn": 10, "critical": 5}},
          {"metric": "hot", "below": False, "default": {"warn": None, "critical": 95}}]  # fmt: skip
-DOCS = [{"id": "space", "rules": RULES}, {"id": "ram", "rules": [], "blames": "memory"}]
+UNITS = {rule["metric"]: {"unit": "%"} for rule in RULES}
+DOCS = [
+    {"id": "space", "rules": RULES, "metrics": UNITS},
+    {"id": "ram", "rules": [], "metrics": {}, "blames": "memory"},
+]
 
 
 def test_a_change_keeps_everything_else_in_the_file(tmp_path):

@@ -56,10 +56,14 @@ The machine adapter also runs the health checks: each reads a few numbers, the r
 | `memory` | available RAM and swap, time every program stood still, programs closed by earlyoom or the kernel | RAM under 15% and swap under 20% for a minute | a program closed, or 10% of a minute stalled |
 | `heat` | processor temperature and load | 90 °C for 2 minutes | 95 °C for 2 minutes |
 | `services` | Pronis units stopped or restarting, errors each logged in an hour | down for a minute, or 100 errors | down for 10 minutes |
+| `graphics` | an awake NVIDIA card's temperature, use and memory; an Intel chip's use | 87 °C for 2 minutes | 93 °C for 2 minutes |
+| `network` | delay and lost packets to the router and to one outside address, link speed, Wi-Fi signal | 3% lost for 11 minutes, or 3 times the usual delay for 5 | no connection for 2 minutes |
+| `speed`, off by default | a download and an upload once a day | half the usual, twice in a row | none |
+| `traffic` | bytes in and out, a Mysterium node's visitors left out | 10 times the usual for half an hour | none |
 
 The percentage and days lines of `disk` count only while less than 100 GB is free, the 10 GB line only while less than 10% is, and a partition under 20 GB gets no days. A limit moved to alert sooner than the shipped one counts without such a second condition. A number this computer cannot give is left out, never guessed. `PRONIS_MACHINE_RAM_HIGH_PCT` and `PRONIS_MACHINE_CPU_HOT_C`, when set, move the memory and heat warnings too.
 
-An alert clears once its number is back past the line by a margin. It is notified when it opens and when it turns critical, then at most every 6 hours (disk and service errors: every 24). One that comes back within an hour of ending keeps that wait; after a longer quiet it is notified anew. Snoozed or expected, it stays quiet up to the level it had, so a warning waved away still speaks up once critical.
+An alert clears once its number is back past the line by a margin, or once the check has answered without that number for 5 minutes. A check that gets no answer leaves its alert standing. It is notified when it opens and when it turns critical, then at most every 6 hours (disk and service errors: every 24). One that comes back within an hour of ending keeps that wait; after a longer quiet it is notified anew. Snoozed or expected, it stays quiet up to the level it had, so a warning waved away still speaks up once critical.
 
 **To add a check,** subclass `senses.checks.Check`: an `id`, a `title`, its `metrics`, its `rules` and a `read(ctx)` that returns one `Reading` per disk, service or container it looked at. Holding, clearing, reminders, history and the panel row come with it.
 
@@ -67,7 +71,7 @@ An alert is shown as a notice by the program in `PRONIS_SENSES_NOTIFY` (the comp
 
 `memory` and `heat` name what a terminal tab can be using too much of (`blames`). The cockpit finds the tab and, only where `"tell": true` is set for that check, sends it a message by itself. This service only keeps the switch, which is off by default.
 
-Settings are in `~/.config/pronis/senses.json` (`PRONIS_SENSES_SETTINGS`), read at every poll: `{"checks": {"disk": {"on": true, "limits": {"free_pct": {"warn": 8}}}}}`. A file that is not valid JSON is reported in the panel and never written over; the settings read before it stay in force.
+Settings are in `~/.config/pronis/senses.json` (`PRONIS_SENSES_SETTINGS`), read at every poll: `{"checks": {"disk": {"on": true, "limits": {"free_pct": {"warn": 8}}}}}`. `"own"` in the same file adds checks of this computer's own (a unit, a container, a web address or a command), described on the help page (pronis `docs/desktop-senses.md`). A file that is not valid JSON is reported in the panel and never written over; the settings read before it stay in force.
 
 The history is `~/.local/state/pronis/senses/health.db` (`PRONIS_SENSES_HEALTH`), on this computer only: one row a minute for 14 days, hourly means for a year. While the file cannot be opened (a full disk), the checks run and notify from memory and move to it once it opens. Normal is the median and spread for the same hour of the same kind of day (weekday or weekend) over eight weeks, and is marked as learning until 14 days are in.
 
