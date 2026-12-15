@@ -30,6 +30,7 @@ class Graphics(Check):
         "busy_pct": Metric("Busy", "%"),
         "card_c": Metric("Temperature", "°C"),
         "memory_pct": Metric("Graphics memory used", "%"),
+        "awake": Metric("Awake", "yes/no", keep=False),
     }
     rules = (
         Rule(
@@ -69,14 +70,12 @@ class Graphics(Check):
 def nvidia(root: Path) -> list[Reading]:
     states = [text(file) for file in (root / "proc/driver/nvidia/gpus").glob("*/power")]
     awake = [state for state in states if "Video Memory:" in state and "Active" in memory(state)]
-    if not states:
-        return []  # no driver of NVIDIA's own: nothing to ask, and no word on whether it sleeps
-    if not awake:
-        return [Reading({"busy_pct": 0.0}, subject="NVIDIA, asleep")]
+    names = ["NVIDIA"] if len(states) == 1 else [f"NVIDIA {n}" for n in range(1, len(states) + 1)]
+    if not awake:  # or no driver of NVIDIA's own, so no card to name
+        return [Reading({"busy_pct": 0.0, "awake": 0}, subject=name) for name in names]
     said = output(["nvidia-smi", f"--query-gpu={ASK}", "--format=csv,noheader,nounits"])
-    lines = (said or "").strip().splitlines()
     readings = []
-    for number, line in enumerate(lines, 1):
+    for name, line in zip(names, (said or "").strip().splitlines(), strict=False):
         numbers = [figure(part) for part in line.split(",")]
         if len(numbers) != 4:
             continue
@@ -84,10 +83,10 @@ def nvidia(root: Path) -> list[Reading]:
         values = {
             "card_c": celsius, "busy_pct": busy,
             "memory_pct": 100 * used / total if used is not None and total else None,
+            "awake": 1,
         }  # fmt: skip
         readings.append(Reading(
-            {name: value for name, value in values.items() if value is not None},
-            subject="NVIDIA" if len(lines) == 1 else f"NVIDIA {number}",
+            {metric: value for metric, value in values.items() if value is not None}, subject=name,
         ))  # fmt: skip
     return readings
 

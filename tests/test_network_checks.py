@@ -392,7 +392,9 @@ def test_a_sleeping_card_is_never_asked(tmp_path, monkeypatch):
     monkeypatch.setattr(graphics, "output", lambda argv: pytest.fail("this wakes the card"))
     nvidia_card(tmp_path, "Off")
     (reading,) = Graphics().read(Context(root=tmp_path))
-    assert (reading.subject, dict(reading.values)) == ("NVIDIA, asleep", {"busy_pct": 0})
+    assert (reading.subject, dict(reading.values)) == (
+        "NVIDIA", {"busy_pct": 0, "awake": 0}
+    )  # fmt: skip
 
 
 def test_an_awake_card_tells_its_heat_and_memory(tmp_path, monkeypatch):
@@ -400,11 +402,11 @@ def test_an_awake_card_tells_its_heat_and_memory(tmp_path, monkeypatch):
     monkeypatch.setattr(graphics, "output", lambda argv: "88, 97, 3000, 6000\n")
     (reading,) = Graphics().read(Context(root=tmp_path))
     assert reading.subject == "NVIDIA"
-    assert reading.values == {"card_c": 88, "busy_pct": 97, "memory_pct": 50}
+    assert reading.values == {"card_c": 88, "busy_pct": 97, "memory_pct": 50, "awake": 1}
     assert raised(Graphics(), reading.values, 120) == {"card_c": 1}
     monkeypatch.setattr(graphics, "output", lambda argv: "45, [N/A], [N/A], 6141\n")
     (reading,) = Graphics().read(Context(root=tmp_path))
-    assert reading.values == {"card_c": 45}
+    assert reading.values == {"card_c": 45, "awake": 1}
 
 
 @pytest.mark.parametrize("file", graphics.IDLE)
