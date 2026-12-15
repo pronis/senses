@@ -36,9 +36,9 @@ class Network(Check):
     metrics = {
         "delay_ms": Metric("Delay to the internet", "ms"),
         "jitter_ms": Metric("Delay varies by", "ms"),
-        "loss_pct": Metric("Lost on the way to the internet", "%"),
+        "loss_pct": Metric("Lost packets, internet", "%"),
         "router_ms": Metric("Delay to your router", "ms"),
-        "router_loss_pct": Metric("Lost on the way to your router", "%"),
+        "router_loss_pct": Metric("Lost packets, router", "%"),
         "again_pct": Metric("Sent again", "%"),
         "link_mbps": Metric("Cable link", "Mbit/s"),
         "wifi_pct": Metric("Wi-Fi signal", "%"),
