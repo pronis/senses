@@ -67,6 +67,8 @@ An alert clears once its number is back past the line by a margin, or once the c
 
 **To add a check,** subclass `senses.checks.Check`: an `id`, a `title`, its `metrics`, its `rules` and a `read(ctx)` that returns one `Reading` per disk, service or container it looked at. Holding, clearing, reminders, history and the panel row come with it.
 
+**Another package adds its checks** with a module that has a `checks()` function returning them. `PRONIS_SENSES_CHECKS` names such modules, separated by spaces, and they have to be on the runner's `PYTHONPATH`; the composition sets both for an enabled addon that has a `[senses]` table. A module that cannot be loaded is shown in the panel with the reason and stops no other. A check that sets `picks` gets a switch for each thing it lists (`settings.picked`), and `ctx.expected` says which of its open alerts the person called expected.
+
 An alert is shown as a notice by the program in `PRONIS_SENSES_NOTIFY` (the composition's unit names its `machine/notify.py`); without one, alerts are only in the panel.
 
 `memory` and `heat` name what a terminal tab can be using too much of (`blames`). The cockpit finds the tab and, only where `"tell": true` is set for that check, sends it a message by itself. This service only keeps the switch, which is off by default.

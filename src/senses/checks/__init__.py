@@ -7,11 +7,12 @@ it cannot give is left out, never guessed. Its `rules` say which numbers matter,
 
 Core checks are listed in `core()`, and `own` makes the ones a computer adds for itself. Another
 package adds its own by offering a module with a `checks()` function that returns a list of
-`Check`.
+`Check`, named in `PRONIS_SENSES_CHECKS` (an addon's `[senses]` table ends up there).
 """
 
 from __future__ import annotations
 
+import importlib
 import subprocess
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -64,6 +65,8 @@ class Reading:
     subject: str = ""
     #: False for figures measured earlier and only shown again: the history has them already.
     fresh: bool = True
+    #: Words a rule's sentence can use beside the numbers. Kept only in the alert they end up in.
+    facts: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -82,6 +85,9 @@ class Context:
     #: This check's open alerts, by key: for how many seconds each has been open. What a check
     #: counted itself is gone when the runner restarts; this is not.
     standing: Mapping[str, float] = field(default_factory=dict)
+    #: The subjects of this check's open alerts the person called expected, and for how many
+    #: seconds: a check that keeps a list of what it knows can take them in.
+    expected: Mapping[str, float] = field(default_factory=dict)
     #: Seconds since the computer started, time asleep left out: they only move forward, for a
     #: check that measures how long.
     now: float = 0.0
@@ -103,6 +109,8 @@ class Check:
     #: Its lines may have nothing to judge yet (still learning, a card asleep), and that is
     #: fine. For any other check it means this computer cannot give the figure.
     learns: bool = False
+    #: Each thing it lists has a switch of its own, whose position is the reading's `on`.
+    picks: bool = False
     metrics: Mapping[str, Metric] = {}
     rules: Sequence[Rule] = ()
 
@@ -151,3 +159,22 @@ def core() -> list[Check]:
     return [
         Disk(), Memory(), Heat(), Graphics(), Network(), Speed(), Traffic(), Services(),
     ]  # fmt: skip
+
+
+def added(modules: Iterable[str]) -> list[Check]:
+    """The checks other packages bring, by module. One that cannot be loaded is shown with the
+    reason and costs only itself."""
+    from senses.checks.own import Broken
+
+    found: dict[str, Check] = {check.id: check for check in core()}
+    before = len(found)
+    for name in modules:
+        try:
+            mine = {check.id: check for check in importlib.import_module(name).checks()}
+            if twice := sorted(mine.keys() & found.keys()):
+                raise ValueError(f"there is already a check called {twice[0]}")
+        except Exception as exc:  # noqa: BLE001 - another package's fault stays its own
+            spare = name.replace(".", "-")
+            mine = {spare: Broken(spare, name, f"{type(exc).__name__}: {exc}")}
+        found.update(mine)
+    return list(found.values())[before:]

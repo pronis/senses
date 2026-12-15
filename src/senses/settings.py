@@ -71,6 +71,19 @@ def tell(entry: Mapping[str, Any]) -> bool:
     return entry.get("tell") is True
 
 
+def switched(data: Mapping[str, Any], check: str, default: bool) -> bool:
+    """Whether a check is on: what the file says when it says true or false, else its default."""
+    on = of(data, check).get("on")
+    return on if isinstance(on, bool) else default
+
+
+def picked(data: Mapping[str, Any], check: str, subject: str, default: bool) -> bool:
+    """Whether one thing a check lists is on, the same way."""
+    subjects = of(data, check).get("subjects")
+    on = subjects.get(subject) if isinstance(subjects, dict) else None
+    return on if isinstance(on, bool) else default
+
+
 def line(entry: Mapping[str, Any], metric: str, level: str, default: float | None) -> float | None:
     """A limit as this computer set it, else the check's own. Only a line the check has can be
     moved, and a value that is not a number leaves it where it was."""
@@ -98,19 +111,22 @@ def as_left(docs: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def change(file: Path, checks: list[dict[str, Any]], asked: Any) -> None:
-    """One change from the panel: a check switched on or off, its limits moved, or `tell`
-    switched for a check that a terminal tab can be the cause of.
+    """One change from the panel: a check switched on or off, its limits moved, `tell`
+    switched for a check that a terminal tab can be the cause of, or one thing it lists
+    (`subject`) switched on or off.
 
     `checks` is the runner's own list, so only a check that exists, and only a line it has,
     can be named: the panel can never add a check or a command through here."""
-    if not isinstance(asked, dict) or set(asked) - {"check", "on", "limits", "tell"}:
+    if not isinstance(asked, dict) or set(asked) - {"check", "subject", "on", "limits", "tell"}:
         raise InvalidChange("send a `check` with `on`, `limits` or `tell`")
     doc = next((doc for doc in checks if doc["id"] == asked.get("check")), None)
     if doc is None:
         raise InvalidChange("no such check")
     data = load(file)
     entry = dict(of(data, doc["id"]))
-    if "on" in asked:
+    if "subject" in asked:
+        _pick(doc, entry, asked)
+    elif "on" in asked:
         if not isinstance(asked["on"], bool):
             raise InvalidChange("`on` is true or false")
         entry["on"] = asked["on"]
@@ -124,6 +140,17 @@ def change(file: Path, checks: list[dict[str, Any]], asked: Any) -> None:
             del entry["limits"]
     data["checks"] = {**data.get("checks", {}), doc["id"]: entry}
     save(file, data)
+
+
+def _pick(doc: Mapping[str, Any], entry: dict[str, Any], asked: Mapping[str, Any]) -> None:
+    listed = [r["subject"] for r in doc["readings"] if doc.get("picks") and "on" in r["values"]]
+    if asked["subject"] not in listed:
+        raise InvalidChange("this check lists no such thing")
+    if set(asked) != {"check", "subject", "on"} or not isinstance(asked["on"], bool):
+        raise InvalidChange("a `subject` is switched with `on`, true or false")
+    before = entry.get("subjects")
+    kept = before if isinstance(before, dict) else {}
+    entry["subjects"] = {**kept, asked["subject"]: asked["on"]}
 
 
 def _limits(doc: Mapping[str, Any], before: Any, asked: Any) -> dict[str, Any]:

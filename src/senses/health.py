@@ -230,7 +230,7 @@ class Runner:
 
     def _drive(self, watch: Watch, vitals: Mapping[str, Any], now: float, at: float) -> None:
         check = watch.check
-        watch.on = settings.of(self._settings, check.id).get("on", check.on_by_default) is True
+        watch.on = settings.switched(self._settings, check.id, check.on_by_default)
         if not watch.on:
             watch.readings, watch.error, watch.at = [], "", None
             watch.latches.clear()
@@ -247,8 +247,10 @@ class Runner:
             key: at - alert["opened_at"]
             for key, alert in self._alerts.items() if alert["check"] == check.id
         }  # fmt: skip
+        expected = self._expected(check.id, at) if standing else {}
         ctx = Context(root=self._root, vitals=dict(vitals), past=self._past(check.id),
-                      usual=self._usual(check.id), standing=standing, now=now)  # fmt: skip
+                      usual=self._usual(check.id), standing=standing, expected=expected,
+                      now=now)  # fmt: skip
 
         def job() -> None:
             try:
@@ -258,6 +260,17 @@ class Runner:
             self._answers.put((watch, now, answer))
 
         self._start(job)
+
+    def _expected(self, check: str, at: float) -> dict[str, float]:
+        try:
+            acts = self._history.acts()
+        except sqlite3.Error:
+            return {}
+        return {
+            alert["subject"]: at - act["at"]
+            for key, alert in self._alerts.items()
+            if alert["check"] == check and (act := acts.get(key)) and act["until"] is None
+        }
 
     def _past(self, check: str) -> Callable[..., list[tuple[float, float]]]:
         path = self._history.path
@@ -467,6 +480,7 @@ class Runner:
             "on": watch.on, "state": state, "error": watch.error, "at": watch.at,
             "interval_s": check.interval_s, "blames": check.blames, "tell": settings.tell(entry),
             "own": watch.entry,
+            "picks": check.picks,
             "metrics": {
                 name: {"label": m.label, "unit": m.unit, "keep": m.keep}
                 for name, m in check.metrics.items()
@@ -490,7 +504,9 @@ class Runner:
 
 def _words(watch: Watch, subject: str, fired: list[tuple[int, Rule]]) -> str:
     """Each rule's own sentence with the numbers as they are now, worst first."""
-    values = next((r.values for r in watch.readings if r.subject == subject), {})
+    values = next(
+        ({**r.facts, **r.values} for r in watch.readings if r.subject == subject), {}
+    )
     said = []
     for _, rule in fired:
         try:
@@ -554,10 +570,15 @@ def _as_set(checks: list[dict[str, Any]], data: Mapping[str, Any]) -> None:
     seconds later, and a change answered with the old list would look refused."""
     for check in checks:
         entry = settings.of(data, check["id"])
-        on = entry.get("on", check["on"]) is True
+        on = settings.switched(data, check["id"], check["on"])
         if on != check["on"]:
             check.update(on=on, state="waiting" if on else "off", error="", readings=[])
         check["tell"] = settings.tell(entry)
+        for reading in check["readings"] if check.get("picks") else ():
+            if "on" in reading["values"]:
+                was = bool(reading["values"]["on"])
+                on = settings.picked(data, check["id"], reading["subject"], was)
+                reading["values"]["on"] = float(on)
         for rule in check["rules"]:
             for level, default in rule["default"].items():
                 rule[level] = settings.line(entry, rule["metric"], level, default)

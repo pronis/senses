@@ -1,0 +1,184 @@
+"""Checks another package brings, and what they can use: words of their own in an alert, a switch
+per thing they list, and what the person called expected."""
+
+import sys
+import time
+from contextlib import closing
+from dataclasses import replace
+
+import pytest
+from test_health import Box
+from test_machine import config
+
+from adapters import machine
+from senses import checks, settings
+from senses.checks import Check, Metric, Reading, Rule
+from senses.config import Config
+from senses.health import act, view
+from senses.history import History
+
+MODULE = """
+from senses.checks import Check
+class Doors(Check):
+    id, title, about = "{id}", "Doors", "Who comes in."
+    def read(self, ctx): return []
+def checks(): return [Doors()]
+"""
+
+
+@pytest.fixture
+def bring(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    def write(name, text):
+        (tmp_path / f"{name}.py").write_text(text)
+        monkeypatch.delitem(sys.modules, name, raising=False)
+        return name
+
+    return write
+
+
+def test_another_packages_checks_come_after_the_core_ones(bring):
+    (doors,) = checks.added([bring("doors_a", MODULE.format(id="doors"))])
+    assert (doors.id, doors.title) == ("doors", "Doors")
+
+
+@pytest.mark.parametrize(
+    ("text", "why"),
+    [
+        ("raise OSError('no such thing')", "OSError: no such thing"),
+        ("x = 1", "AttributeError: module 'doors_b' has no attribute 'checks'"),
+        (MODULE.format(id="disk"), "ValueError: there is already a check called disk"),
+    ],
+)
+def test_a_package_that_cannot_be_used_is_shown_with_the_reason_and_stops_no_other(
+    bring, text, why
+):
+    good = bring("doors_c", MODULE.format(id="doors"))
+    broken, doors = checks.added([bring("doors_b", text), good])
+    assert (broken.id, doors.id) == ("doors_b", "doors")
+    with pytest.raises(ValueError, match="doors_b|no such thing|already") as said:
+        broken.read(None)
+    assert str(said.value) == why
+
+
+class Arrivals(Check):
+    id, title, about = "arrivals", "Arrivals", "What is new."
+    interval_s = 10
+    metrics = {"known": Metric("Seen before", "yes/no", keep=False)}
+    rules = (Rule("known", "Something new", "{subject} is new. {owner}", warn=0, below=True),)
+
+    def __init__(self):
+        self.expected, self.new = None, {}
+
+    def read(self, ctx):
+        self.expected = dict(ctx.expected)
+        return [Reading({"known": 1.0})] + [
+            Reading({"known": 0.0}, name, facts={"owner": owner})
+            for name, owner in self.new.items()
+        ]
+
+
+def test_a_reading_gives_its_alert_words_and_hears_what_was_called_expected(tmp_path):
+    check = Arrivals()
+    box = Box(tmp_path, check)
+    box.tick()
+    assert box.sent == [] and check.expected == {}
+    check.new = {"backup.service": "No installed package owns it."}
+    box.tick()
+    assert box.sent == [
+        ("arrivals:backup.service", 1, "backup.service is new. No installed package owns it.")
+    ]
+    act(box.history, {"key": "arrivals:backup.service", "action": "snooze"})
+    box.tick()
+    assert check.expected == {}
+    act(box.history, {"key": "arrivals:backup.service", "action": "expected"})
+    box.tick()
+    assert list(check.expected) == ["backup.service"]
+
+
+class Apps(Check):
+    id, title, about = "apps", "Apps", "Which apps speak."
+    interval_s = 10
+    picks = True
+    metrics = {"on": Metric("Told", "yes/no", keep=False), "today": Metric("Today", keep=False)}
+
+    def read(self, ctx):
+        return [Reading({"today": 3.0}), Reading({"on": 0.0, "today": 2.0}, "Signal")]
+
+
+def test_one_thing_a_check_lists_is_switched_and_shown_at_once(tmp_path):
+    box = Box(tmp_path, Apps())
+    box.tick()
+    docs = box.history.checks()[1]
+    assert docs[0]["picks"] is True
+    settings.change(box.file, docs, {"check": "apps", "subject": "Signal", "on": True})
+    data = settings.load(box.file)
+    assert data == {"checks": {"apps": {"subjects": {"Signal": True}}}}
+    assert settings.picked(data, "apps", "Signal", False) is True
+    assert settings.picked(data, "apps", "Slack", True) is True
+    (shown,) = view(box.history, box.file)["checks"]
+    assert [r["values"].get("on") for r in shown["readings"]] == [None, 1.0]
+    assert shown["on"] is True
+
+
+@pytest.mark.parametrize(
+    "asked",
+    [
+        {"check": "apps", "subject": "Nobody", "on": True},
+        {"check": "apps", "subject": "", "on": True},
+        {"check": "apps", "subject": "Signal", "on": 1},
+        {"check": "apps", "subject": "Signal"},
+        {"check": "apps", "subject": "Signal", "on": True, "tell": True},
+        {"check": "apps", "subject": ["Signal"], "on": True},
+        {"check": "arrivals", "subject": "backup.service", "on": True},
+    ],
+)
+def test_only_a_thing_the_check_lists_can_be_switched(tmp_path, asked):
+    arrivals = Arrivals()
+    arrivals.new = {"backup.service": ""}
+    box = Box(tmp_path, Apps(), arrivals)
+    box.tick()
+    with pytest.raises(settings.InvalidChange):
+        settings.change(box.file, box.history.checks()[1], asked)
+    assert not box.file.exists()
+
+
+def test_a_switch_is_read_as_its_default_until_the_file_says_true_or_false():
+    data = {"checks": {"windows": {"on": "yes", "subjects": "all"}, "files": {"on": True}}}
+    assert settings.switched(data, "windows", False) is False
+    assert settings.switched(data, "files", False) is True
+    assert settings.switched(data, "other", True) is True
+    assert settings.picked(data, "windows", "x", True) is True
+
+
+def test_the_checks_an_addon_brings_run_with_the_core_ones(tmp_path, monkeypatch):
+    """As the composition starts the runner: the module on PYTHONPATH, its name in the variable."""
+    (tmp_path / "brought.py").write_text(
+        "from senses.checks import Check, Reading, Metric\n"
+        "class Doors(Check):\n"
+        "    id, title, metrics = 'doors', 'Doors', {'open': Metric('Open')}\n"
+        "    def read(self, ctx): return [Reading({'open': 2.0})]\n"
+        "def checks(): return [Doors()]\n"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setattr(machine.checks, "core", lambda: [])
+    given = config(tmp_path)
+    health = machine.Health(replace(given, checks=("brought", "never_installed")))
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        health.tick({})
+        with closing(History(given.health_path)) as history:
+            docs = {doc["id"]: doc for doc in history.checks()[1]}
+        if docs.get("doors", {}).get("readings"):
+            break
+        time.sleep(0.02)
+    assert docs["doors"]["readings"][0]["values"] == {"open": 2.0}
+    assert "No module named" in docs["never_installed"]["error"]
+
+
+def test_the_modules_are_read_from_the_environment(tmp_path):
+    (tmp_path / "token").write_text("x")
+    (tmp_path / "token").chmod(0o600)
+    env = {"PRONIS_TOKEN_FILE": str(tmp_path / "token"), "PRONIS_SENSES_CHECKS": "one two.three"}
+    assert Config.from_env(env).checks == ("one", "two.three")
