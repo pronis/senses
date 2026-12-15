@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from senses import settings
-from senses.checks import CRITICAL, WARN, Check, Context, Reading, Rule, own
+from senses.checks import CRITICAL, WARN, Check, Context, Reading, Rule, own, said
 from senses.history import DAY_S, History, metric_name
 
 #: How often the panel's copy is written when no alert changed.
@@ -35,8 +35,8 @@ AGAIN_S = 3600.0
 STALE_S = 60.0
 #: `also` lets go this far past its line, so the pair does not flap on the second number.
 ALSO_SLACK = 0.1
-#: Past this it is no figure of a computer, and the sum of a minute has to stay a number.
-LARGEST = 1e300
+#: Past this it is no figure of a computer, and the history cannot hold a whole number that large.
+LARGEST = 2**53
 #: A figure this long gone from a check that still answers (the Wi-Fi signal, on a cable) takes
 #: its alert with it.
 GONE_S = 300.0
@@ -315,7 +315,7 @@ class Runner:
         if not watch.on or self._watches.get(name) is not watch:
             return  # switched off, or taken out of the file, while it was reading
         if isinstance(answer, Exception):
-            watch.error = f"{type(answer).__name__}: {answer}"
+            watch.error = said(answer)
             self._complain(name, now, "check %s failed: %s", name, watch.error)
             return
         rules = watch.check.rules
@@ -534,10 +534,9 @@ def _sound(check: Check, answer: Iterable[Reading]) -> list[Reading]:
         for metric, value in reading.values.items():
             if metric not in check.metrics:
                 raise ValueError(f"it answered with {metric!r}, which is none of its figures")
-            if not isinstance(value, (int, float)) or not abs(float(value)) <= LARGEST:
+            if not isinstance(value, (int, float)) or not abs(value) <= LARGEST:
                 raise ValueError(f"{metric!r} is no number")
-        values = {metric: float(value) for metric, value in reading.values.items()}
-        sound.append(replace(reading, values=values, facts=facts))
+        sound.append(replace(reading, values=dict(reading.values), facts=facts))
     return sound
 
 

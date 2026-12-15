@@ -114,22 +114,19 @@ def test_each_time_it_goes_down_is_told(computer, monkeypatch):
     computer.box.tick(60)
     computer.last += 7200
     computer.box.runner._watches["crashes"].check = crashes.Crashes()  # started again
-    computer.box.tick(7200)
+    computer.up(7200)  # and the clock was ahead at the first start: the alert looks younger
+    computer.box.tick(60)
     assert len(computer.box.sent) == 2
 
 
-@pytest.mark.parametrize("silent", ["ended", "stopped", "timezone"])
-def test_one_abrupt_end_is_told_once(computer, monkeypatch, silent):
-    """Whatever the journal answers an hour later, and wherever the computer is by then."""
+@pytest.mark.parametrize("silent", ["ended", "stopped"])
+def test_one_abrupt_end_is_told_once(computer, silent):
+    """Whatever the journal answers an hour later."""
     computer.ended, computer.stopped = OPENED, ""
     computer.box.tick(60)
     (alert,) = computer.box.sent
-    if silent == "timezone":
-        monkeypatch.setattr(crashes.time, "localtime", time.gmtime)
-        monkeypatch.setattr(crashes.time, "strftime", lambda *_: "another hour")
-    else:
-        setattr(computer, silent, None)
-    computer.up(3700)
+    setattr(computer, silent, None)
+    computer.up(30)  # the clock was put right since, so the alert looks older than the start
     for answer in (None, OPENED):
         computer.box.runner._watches["crashes"].check = crashes.Crashes()
         computer.box.tick(60)

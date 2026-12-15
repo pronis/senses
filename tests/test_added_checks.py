@@ -4,7 +4,7 @@ per thing they list, and what the person called expected."""
 import sys
 import time
 from contextlib import closing
-from dataclasses import replace
+from dataclasses import fields, replace
 
 import pytest
 from test_health import Box
@@ -12,7 +12,7 @@ from test_machine import config
 
 from adapters import machine
 from senses import checks, settings
-from senses.checks import Check, Metric, Reading, Rule
+from senses.checks import Check, Metric, Reading, Rule, own
 from senses.config import Config
 from senses.health import act, view
 from senses.history import History
@@ -146,6 +146,54 @@ def test_a_reading_gives_its_alert_words_and_hears_what_was_called_expected(tmp_
     assert list(check.expected) == ["backup.service"]
 
 
+FIELDS = [
+    *(f"Rule(**{{'metric': 'n', 'title': 'T', 'text': 'W', {field.name!r}: {{1}}}})"
+      for field in fields(Rule)),
+    *(f"Rule('n', 'T', 'W')|metrics = {{'n': Metric(**{{'label': 'N', {field.name!r}: {{1}}}})}}"
+      for field in fields(Metric)),
+    *(f"Rule('n', 'T', 'W')|{name} = {{1}}"
+      for name in Check.__annotations__ if name not in ("metrics", "rules")),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("written", FIELDS)
+def test_no_field_of_a_check_can_hold_what_the_runner_cannot_write(bring, written):
+    assert len(FIELDS) > 20
+    rule, _, more = written.partition("|")
+    (check,) = checks.added([bring("doors_d", ruled(rule, more))])
+    assert isinstance(check, own.Broken)
+
+
+MUTE = """
+class Mute(Exception):
+    def __str__(self): return self.gone
+"""
+
+
+def test_an_error_that_cannot_say_what_it_is_stops_nothing(bring, tmp_path, monkeypatch):
+    (broken,) = checks.added([bring("doors_e", MUTE + "raise Mute")])
+    scope = {}
+    exec(MUTE, scope)  # noqa: S102
+    odd = Arrivals()
+
+    def read(ctx):
+        raise scope["Mute"]
+
+    monkeypatch.setattr(odd, "read", read)
+    box = Box(tmp_path, broken, odd, Apps())
+    box.tick()
+    assert box.states() == {"doors_e": "unavailable", "arrivals": "unavailable", "apps": "ok"}
+
+
+def test_a_whole_number_stays_whole_in_a_sentence(tmp_path, monkeypatch):
+    odd = Arrivals()
+    odd.rules = (replace(odd.rules[0], text="{known} jobs, {known:d}"),)
+    monkeypatch.setattr(odd, "read", lambda ctx: [Reading({"known": 0})])
+    box = Box(tmp_path, odd)
+    box.tick()
+    assert box.sent == [("arrivals", 1, "0 jobs, 0")]
+
+
 @pytest.mark.parametrize(
     "answer",
     [
@@ -165,14 +213,14 @@ def test_an_answer_that_makes_no_sense_costs_only_its_own_check(tmp_path, monkey
     assert box.states() == {"arrivals": "unavailable", "apps": "ok"}
 
 
-def test_a_number_too_large_for_the_history_stops_nothing(tmp_path, monkeypatch):
+def test_a_number_too_large_for_the_history_costs_only_its_check(tmp_path, monkeypatch):
     odd, fine = Arrivals(), Apps()
     odd.metrics = {"known": Metric("Seen before")}
     monkeypatch.setattr(odd, "read", lambda ctx: [Reading({"known": 10**300})])
     box = Box(tmp_path, odd, fine)
     for _ in range(8):
         box.tick()
-    assert box.states() == {"arrivals": "ok", "apps": "ok"}
+    assert box.states() == {"arrivals": "unavailable", "apps": "ok"}
 
 
 @pytest.mark.parametrize("text", ["{0} up", "{", "{known:d}", "{known.b}", "{gone}"])

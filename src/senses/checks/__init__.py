@@ -170,6 +170,9 @@ def _judgeable(check: Check) -> None:
     for name, metric in check.metrics.items():
         words += [name, metric.label, metric.unit]
     numbers = [check.interval_s, check.timeout_s]
+    flags = [check.on_by_default, check.learns, check.picks]
+    flags += [metric.keep for metric in check.metrics.values()]
+    flags += [rule.below for rule in check.rules]
     figures = set()
     for rule in check.rules:
         words += [rule.metric, rule.title, rule.text, rule.alert]
@@ -180,6 +183,9 @@ def _judgeable(check: Check) -> None:
             metric, line = rule.also
             figures.add(metric)
             numbers.append(line)
+    for flag in flags:
+        if not isinstance(flag, bool):
+            raise ValueError(f"the check {check.id} has {flag!r} where yes or no belongs")
     for word in words:
         if not isinstance(word, str):
             raise ValueError(f"the check {check.id} has {word!r} where words belong")
@@ -191,6 +197,14 @@ def _judgeable(check: Check) -> None:
     for number in numbers:
         if not isinstance(number, (int, float)) or not math.isfinite(number):
             raise ValueError(f"the check {check.id} has {number!r} where a number belongs")
+
+
+def said(exc: BaseException) -> str:
+    """An error in words. An addon's own kind of error can break while it is asked for them."""
+    try:
+        return f"{type(exc).__name__}: {exc}"
+    except Exception:  # noqa: BLE001
+        return type(exc).__name__
 
 
 def added(modules: Iterable[str]) -> list[Check]:
@@ -211,6 +225,6 @@ def added(modules: Iterable[str]) -> list[Check]:
                 _judgeable(check)
         except (Exception, SystemExit) as exc:  # noqa: BLE001 - another package's fault stays its own
             spare = name.replace(".", "-")
-            mine = {spare: Broken(spare, name, f"{type(exc).__name__}: {exc}")}
+            mine = {spare: Broken(spare, name, said(exc))}
         found.update(mine)
     return list(found.values())[before:]

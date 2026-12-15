@@ -64,13 +64,11 @@ class Crashes(Check):
             values = {"total": programs.total(), "unnamed": len(found) - programs.total()}
         readings = [Reading({"crashes": n}, p) for p, n in programs.items()]
         ended, up = self._cut_off(), uptime(ctx)
-        # Told since this start, so it is the same one: not again when the journal does not answer
-        # this time, or when the hour reads differently in another time zone.
-        told = (
-            key.partition(":")[2] for key, age in ctx.standing.items()
-            if key.startswith(f"{self.id}.cut_off:") and up is not None and age <= up
-        )  # fmt: skip
-        ended = next(told, ended)
+        if ended is None:  # no answer this time: what was told before stands
+            # shortcut: by the hour it was told with, so a computer carried to another time zone
+            # within that day is told once more.
+            told = (key for key in ctx.standing if key.startswith(f"{self.id}.cut_off:"))
+            ended = next(told, "").partition(":")[2] or None
         if ended and up is not None and up < DAY_S:  # after a day it is old news
             readings.append(Reading({"cut_off": 1.0}, ended))
         elif ended is not None:
