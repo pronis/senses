@@ -153,9 +153,14 @@ def test_a_notice_that_did_not_go_out_is_said_so(tmp_path, monkeypatch, caplog):
 
 def test_the_runner_is_given_the_sender_only_when_there_is_one(tmp_path, monkeypatch):
     monkeypatch.setattr(machine.Runner, "tick", lambda self, vitals: None)
+    token = tmp_path / "token"
+    token.write_text(TOKEN)
+    token.chmod(0o600)
     for program, sends in (("", False), ("/usr/bin/python /x/notify.py", True)):
         env = {"PRONIS_SENSES_NOTIFY": program, "PRONIS_SENSES_HEALTH": str(tmp_path / "h.db"),
-               "PRONIS_SENSES_SETTINGS": str(tmp_path / "s.json")}  # fmt: skip
+               "PRONIS_SENSES_SETTINGS": str(tmp_path / "s.json"),
+               "PRONIS_TOKEN_FILE": str(token),
+               "PRONIS_TOKEN_DIR": str(tmp_path / "none")}  # fmt: skip
         health = machine.Health(Config.from_env(env))
         health.tick({})
         assert (health._runner._notify is not None) is sends
