@@ -211,11 +211,16 @@ def _judgeable(check: Check) -> None:
 
 
 def said(exc: BaseException) -> str:
-    """An error in words. An addon's own kind of error can break while it is asked for them."""
+    """An error in words. A check raises these two with a sentence for the panel; any other kind
+    says little without its name. An addon's own kind can break while it is asked for words."""
+    kind = type(exc).__name__
     try:
-        return f"{type(exc).__name__}: {exc}"
+        words = str(exc)
     except Exception:  # noqa: BLE001
-        return type(exc).__name__
+        return kind
+    if type(exc) in (RuntimeError, ValueError):
+        return words or kind
+    return f"{kind}: {words}"
 
 
 def added(modules: Iterable[str]) -> list[Check]:

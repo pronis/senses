@@ -59,36 +59,36 @@ def test_another_packages_checks_come_after_the_core_ones(bring):
     [
         ("raise OSError('no such thing')", "OSError: no such thing"),
         ("x = 1", "AttributeError: module 'doors_b' has no attribute 'checks'"),
-        (MODULE.format(id="disk"), "ValueError: there is already a check called disk"),
-        (RULED, "ValueError: the check x has a rule for 'free', which is none of its figures"),
+        (MODULE.format(id="disk"), "there is already a check called disk"),
+        (RULED, "the check x has a rule for 'free', which is none of its figures"),
         (
             ruled("Rule('n', 'T', 'W', also=('free', 1.0))"),
-            "ValueError: the check x has a rule for 'free', which is none of its figures",
+            "the check x has a rule for 'free', which is none of its figures",
         ),
         (
             ruled("Rule('n', 'T', 'W', warn='5')"),
-            "ValueError: the check x has '5' where a number belongs",
+            "the check x has '5' where a number belongs",
         ),
         (
             ruled("Rule('n', 'T', 'W', warn=5)", "interval_s = None"),
-            "ValueError: the check x has None where a number belongs",
+            "the check x has None where a number belongs",
         ),
         ("raise SystemExit(3)", "SystemExit: 3"),
         (
             ruled("Rule('n', 'T', 'W', critical=float('inf'))"),
-            "ValueError: the check x has inf where a number belongs",
+            "the check x has inf where a number belongs",
         ),
         (
             ruled("Rule('n', 'T', 'W', warn=float('nan'))"),
-            "ValueError: the check x has nan where a number belongs",
+            "the check x has nan where a number belongs",
         ),
         (
             ruled("Rule('n', 'T', 'W')", "title = {1}"),
-            "ValueError: the check x has {1} where words belong",
+            "the check x has {1} where words belong",
         ),
         (
             ruled("Rule('n', 'T', 'W')", "about = b'x'"),
-            "ValueError: the check x has b'x' where words belong",
+            "the check x has b'x' where words belong",
         ),
         (
             ruled("Rule('n', 'T', 'W')", "metrics = {'n': 'N'}"),
@@ -96,15 +96,15 @@ def test_another_packages_checks_come_after_the_core_ones(bring):
         ),
         (
             ruled("Rule('n', 'T', 'W', also=('n',))"),
-            "ValueError: not enough values to unpack (expected 2, got 1)",
+            "not enough values to unpack (expected 2, got 1)",
         ),
         (
             ruled("Rule('n', 'T', 'W', warn=5), Rule('n', 'T', 'W', critical=10)"),
-            "ValueError: the check x has two rules about 'n': put `warn` and `critical` in one",
+            "the check x has two rules about 'n': put `warn` and `critical` in one",
         ),
         (
             ruled("Rule('n', 'T', 'W', warn=5, remind_s=0)"),
-            "ValueError: the check x reminds after 0 s, and 60 is the least",
+            "the check x reminds after 0 s, and 60 is the least",
         ),
     ],
 )

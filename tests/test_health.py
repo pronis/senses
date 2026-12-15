@@ -94,6 +94,17 @@ def test_an_alert_opens_worsens_and_resolves_without_flapping(box, space):
     assert box.states() == {"space": "ok"}
 
 
+@pytest.mark.parametrize(("raised", "shown"), [
+    (RuntimeError("not measured while offline"), "not measured while offline"),
+    (ValueError(), "ValueError"),
+    (KeyError("eth0"), "KeyError: 'eth0'"),
+])
+def test_a_sentence_a_check_raises_is_shown_as_it_is(box, space, raised, shown):
+    space.now = raised
+    box.tick()
+    assert box.view()["checks"][0]["error"] == shown
+
+
 def test_a_check_that_tries_to_exit_is_shown_and_asked_again(box, space):
     working, space.now = space.now, SystemExit(3)
     box.tick()
