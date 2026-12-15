@@ -13,13 +13,13 @@ import sqlite3
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import closing
+from contextlib import closing, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from senses import settings
-from senses.checks import CRITICAL, WARN, Check, Context, Reading, Rule
+from senses.checks import CRITICAL, WARN, Check, Context, Reading, Rule, own
 from senses.history import DAY_S, History, metric_name
 
 #: How often the panel's copy is written when no alert changed.
@@ -92,6 +92,7 @@ class Watch:
     """One check and what the runner knows of it."""
 
     check: Check
+    entry: str = ""  # for a check from senses.json: what it said there
     on: bool = False
     started: float | None = None  # the read in flight, if any
     due: float = float("-inf")
@@ -131,7 +132,7 @@ class Runner:
         self._root = root
         self._notify = notify
         self._start = start
-        self._answers: queue.SimpleQueue[tuple[str, float, list[Reading] | Exception]]
+        self._answers: queue.SimpleQueue[tuple[Watch, float, list[Reading] | Exception]]
         self._answers = queue.SimpleQueue()
         self._minute: int | None = None
         self._sums: dict[str, tuple[float, int, float]] = {}
@@ -145,6 +146,9 @@ class Runner:
         # What the runner before went by, for when the file is damaged by now.
         self._settings = settings.as_left(history.checks()[1])
         self._notices = history.last_notices()
+        self._core = tuple(self._watches)
+        with suppress(settings.SettingsError):
+            self._add_own(settings.load(settings_file))
         for alert in history.alerts(open_only=True, limit=10_000):
             self._alerts[alert["key"]] = alert
             self._restore(alert)
@@ -195,9 +199,20 @@ class Runner:
     def _read_settings(self, now: float) -> None:
         try:
             self._settings = settings.load(self._settings_file)
+            self._add_own(self._settings)
         except settings.SettingsError as exc:
             # The last good settings stay in force; the panel shows the same sentence.
             self._complain("settings", now, "%s; keeping the settings read before", exc)
+
+    def _add_own(self, data: Mapping[str, Any]) -> None:
+        """The checks this computer's file adds: a new or changed entry starts afresh, one taken
+        out stops, and its alerts end with it."""
+        wanted = own.load(data, self._core)
+        kept = {name: watch for name, watch in self._watches.items() if name in self._core}
+        for name, (entry, make) in wanted.items():
+            watch = self._watches.get(name)
+            kept[name] = watch if watch and watch.entry == entry else Watch(make(), entry)
+        self._watches = kept
 
     def _drive(self, watch: Watch, vitals: Mapping[str, Any], now: float, at: float) -> None:
         check = watch.check
@@ -219,14 +234,14 @@ class Runner:
             for key, alert in self._alerts.items() if alert["check"] == check.id
         }  # fmt: skip
         ctx = Context(root=self._root, vitals=dict(vitals), past=self._past(check.id),
-                      standing=standing, now=now)  # fmt: skip
+                      usual=self._usual(check.id), standing=standing, now=now)  # fmt: skip
 
         def job() -> None:
             try:
                 answer: list[Reading] | Exception = list(check.read(ctx))
             except Exception as exc:  # noqa: BLE001 - a check that breaks is shown, not fatal
                 answer = exc
-            self._answers.put((check.id, now, answer))
+            self._answers.put((watch, now, answer))
 
         self._start(job)
 
@@ -245,21 +260,34 @@ class Runner:
 
         return past
 
+    def _usual(self, check: str) -> Callable[[str, str], float | None]:
+        path = self._history.path
+
+        def usual(metric: str, subject: str) -> float | None:
+            try:
+                with closing(History(path)) as history:
+                    return history.normal(metric_name(check, metric, subject), time.time()).get(
+                        "median"
+                    )
+            except (OSError, sqlite3.Error):
+                return None
+
+        return usual
+
     def _take(
-        self, name: str, began: float, answer: list[Reading] | Exception, now: float, at: float
+        self, watch: Watch, began: float, answer: list[Reading] | Exception, now: float, at: float
     ) -> None:
-        watch = self._watches[name]
+        name = watch.check.id
         watch.started = None
-        if not watch.on:
-            return  # switched off while it was reading
+        if not watch.on or self._watches.get(name) is not watch:
+            return  # switched off, or taken out of the file, while it was reading
         if isinstance(answer, Exception):
             watch.error = f"{type(answer).__name__}: {answer}"
             self._complain(name, now, "check %s failed: %s", name, watch.error)
             return
         rules = watch.check.rules
-        if not answer or (
-            rules and not any(rule.metric in r.values for rule in rules for r in answer)
-        ):
+        judged = any(rule.metric in reading.values for rule in rules for reading in answer)
+        if not answer or (rules and not judged and not watch.check.learns):
             # Also when only numbers no line is held for came back: "fine" would be a guess.
             watch.error = "not available on this computer"
             return
@@ -275,7 +303,7 @@ class Runner:
             del watch.latches[key]  # the disk or service is gone, and its alert with it
         for reading in answer:
             for metric, value in reading.values.items():
-                if watch.check.metrics[metric].keep:
+                if reading.fresh and watch.check.metrics[metric].keep:
                     key = metric_name(name, metric, reading.subject)
                     total, count, high = self._sums.get(key, (0.0, 0, value))
                     self._sums[key] = (total + value, count + 1, max(high, value))

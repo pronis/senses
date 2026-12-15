@@ -1,0 +1,423 @@
+"""The checks on the way to the internet, what goes through it and the graphics chips, on fake
+/proc and /sys trees and on what ping, iw and nvidia-smi print."""
+
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+from test_checks import write
+
+from senses.checks import Context, graphics, network, speed
+from senses.checks.graphics import Graphics
+from senses.checks.network import Answer, Network, pinged
+from senses.checks.speed import Speed
+from senses.checks.traffic import Traffic
+from senses.checks.wire import Route, default_route
+from senses.health import Latch
+
+# A laptop on a cable and on Wi-Fi at once, with a VPN device that is not the way out.
+ROUTES = """\
+Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT
+wlo1\t00000000\t0180A8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0
+eth0\t00000000\t0180A8C0\t0003\t0\t0\t101\t00000000\t0\t0\t0
+eth0\t0080A8C0\t00000000\t0001\t0\t0\t101\t00FEFFFF\t0\t0\t0
+myst0\t0000B60A\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0
+"""
+
+
+def connected(root, routes=ROUTES):
+    write(root, "proc/net/route", routes)
+
+
+def only(check, ctx):
+    (reading,) = check.read(ctx)
+    return reading.values
+
+
+def raised(check, values, seconds):
+    """The rules that stand after `values` was read every minute for this long."""
+    latches = {rule.metric: Latch() for rule in check.rules}
+    for moment in range(0, seconds + 1, 60):
+        for rule in check.rules:
+            latches[rule.metric].update(rule, {1: rule.warn, 2: rule.critical}, values, moment)
+    return {metric: latch.level for metric, latch in latches.items() if latch.level}
+
+
+# -- the way out ---------------------------------------------------------------------------------
+
+
+def test_the_way_out_is_the_default_route_with_the_lowest_metric(tmp_path):
+    assert default_route(tmp_path) is None
+    connected(tmp_path)
+    assert default_route(tmp_path) == Route("eth0", "192.168.128.1")
+    connected(tmp_path, ROUTES.splitlines()[0] + "\n")  # unplugged: the heading is all there is
+    assert default_route(tmp_path) is None
+
+
+# -- quality -------------------------------------------------------------------------------------
+
+PINGED = """\
+PING 1.1.1.1 (1.1.1.1) 56(84) bytes of data.
+
+--- 1.1.1.1 ping statistics ---
+10 packets transmitted, 9 received, 10% packet loss, time 1808ms
+rtt min/avg/max/mdev = 8.244/8.833/9.241/0.298 ms
+"""
+SILENT = """\
+PING 10.0.0.9 (10.0.0.9) 56(84) bytes of data.
+
+--- 10.0.0.9 ping statistics ---
+10 packets transmitted, 0 received, +3 errors, 100% packet loss, time 1845ms
+"""
+
+
+def test_what_ping_prints():
+    answer = pinged(PINGED)
+    assert (answer.sent, answer.came, answer.ms, answer.spread_ms) == (10, 9, 8.833, 0.298)
+    assert (pinged(SILENT).sent, pinged(SILENT).came) == (10, 0)
+    assert pinged("ping: connect: Network is unreachable\n") is None
+
+
+@pytest.fixture
+def line(tmp_path, monkeypatch):
+    """A connection whose router and outside address answer as the test says."""
+    connected(tmp_path)
+    write(tmp_path, "sys/class/net/eth0/speed", "1000\n")
+    (tmp_path / "sys/class/net/eth0/device").mkdir()
+
+    class Line:
+        router, outside, opens = Answer(10, 10, 0.7, 0.1), Answer(10, 10, 9.0, 0.3), True
+        usual = {}
+        root, check = tmp_path, Network()
+
+        def read(self, **ctx):
+            usual = lambda metric, _: self.usual.get(metric)  # noqa: E731
+            return only(self.check, Context(root=tmp_path, usual=usual, **ctx))
+
+    line = Line()
+    answers = {"192.168.128.1": "router", "1.1.1.1": "outside"}
+    monkeypatch.setattr(network, "ping", lambda address: getattr(line, answers[address]))
+    monkeypatch.setattr(network, "connects", lambda address: line.opens)
+    return line
+
+
+def test_a_good_connection_is_told_in_figures_and_alerts_nobody(line):
+    values = line.read()
+    assert values == {
+        "online": 1, "router_up": 1, "router_ms": 0.7, "router_loss_pct": 0, "delay_ms": 9.0,
+        "jitter_ms": 0.3, "loss_pct": 0, "link_mbps": 1000,
+    }  # fmt: skip
+    assert raised(line.check, values, 3600) == {}
+
+
+def test_whose_fault_an_outage_is(line):
+    line.read()
+    line.outside, line.opens = Answer(10, 0), False
+    values = line.read()
+    assert (values["router_up"], values["online"]) == (1, 0)
+    assert "loss_pct" not in values
+    assert raised(line.check, values, 60) == {}  # a minute without is nothing
+    assert raised(line.check, values, 120) == {"online": 2}
+
+    line.router = Answer(10, 0)
+    assert raised(line.check, line.read(), 120) == {"router_up": 2, "online": 2}
+    assert [rule.metric for rule in line.check.rules][:2] == ["router_up", "online"]  # its title
+
+    connected(line.root, "Iface\n")  # the cable is out
+    values = line.read()
+    assert values == {"router_up": 0, "online": 0}
+
+
+def test_an_outage_does_not_read_as_lost_packets_once_it_is_over(line):
+    for _ in range(3):
+        line.read()
+    good, line.outside, line.opens = line.outside, Answer(10, 0), False
+    for _ in range(5):
+        line.read()
+    line.outside, line.opens = good, True
+    assert line.read()["loss_pct"] == 0
+
+
+def test_a_network_that_drops_pings_is_not_an_outage(line):
+    line.router = line.outside = Answer(10, 0)
+    values = line.read()
+    assert (values["online"], values["router_up"]) == (1, 1)
+    assert not {"delay_ms", "loss_pct", "router_loss_pct"} & set(values)
+    # And when it does go down, a router that never answered a ping is not blamed.
+    line.opens = False
+    assert line.read()["online"] == 0
+    assert "router_up" not in line.read()
+
+
+def test_one_bad_minute_is_not_a_bad_connection_but_ten_are(line):
+    line.usual = {"delay_ms": 9.0}
+    for _ in range(9):
+        line.read()
+    good, line.outside = line.outside, Answer(10, 8, 200.0, 50.0)
+    values = line.read()
+    assert (values["delay_ms"], values["loss_pct"]) == (9.0, 2.0)
+    for _ in range(9):
+        values = line.read()
+    assert values["delay_x"] == pytest.approx(200 / 9)
+    assert raised(line.check, values, 240) == {}
+    assert raised(line.check, values, 300) == {"loss_pct": 1, "delay_x": 1, "delay_ms": 1}
+    line.outside = good
+
+
+def test_three_times_almost_nothing_is_still_almost_nothing(line):
+    line.usual = {"delay_ms": 9.0, "router_ms": 0.5}
+    line.router, line.outside = Answer(10, 10, 4.0, 1), Answer(10, 10, 35.0, 1)
+    values = line.read()
+    assert values["router_x"] == 8
+    assert raised(line.check, values, 3600) == {}
+
+
+def test_a_cable_that_fell_back_to_a_tenth_of_its_speed(line):
+    write(line.root, "sys/class/net/eth0/speed", "100\n")
+    days = [(day * 86400, 1000) for day in range(10)]
+    assert "link_x" not in line.read(past=lambda *_: days[:1])
+    values = line.read(past=lambda *_: days)
+    assert values["link_x"] == 0.1
+    assert raised(line.check, values, 300) == {"link_x": 1}
+
+
+def test_on_wifi_the_signal_is_read_and_no_cable_speed(line, monkeypatch):
+    connected(line.root, "\n".join(ROUTES.splitlines()[:2]) + "\n")
+    (line.root / "sys/class/net/wlo1/wireless").mkdir(parents=True)
+    said = "Connected to d4:d8:53:8b:b5:55 (on wlo1)\n\tfreq: 2462\n\tsignal: -90 dBm\n"
+    monkeypatch.setattr(network, "output", lambda argv: said)
+    values = line.read()
+    assert values["wifi_pct"] == 20
+    assert "link_mbps" not in values
+    assert raised(line.check, values, 300) == {"wifi_pct": 1}
+    monkeypatch.setattr(network, "output", lambda argv: None)  # no `iw` on this computer
+    assert "wifi_pct" not in line.read()
+
+
+def test_what_had_to_be_sent_again(line):
+    tcp = "Tcp: RtoMin OutSegs RetransSegs\nTcp: 200 {} {}\n"
+    write(line.root, "proc/net/snmp", "Ip: A\nIp: 1\n" + tcp.format(10_000, 500))
+    assert "again_pct" not in line.read()
+    write(line.root, "proc/net/snmp", tcp.format(10_500, 600))
+    assert "again_pct" not in line.read()  # too few to say
+    write(line.root, "proc/net/snmp", tcp.format(14_000, 600))
+    assert line.read()["again_pct"] == 2.5
+
+
+# -- traffic -------------------------------------------------------------------------------------
+
+
+def moved(root, device, received, sent):
+    write(root, f"sys/class/net/{device}/statistics/rx_bytes", f"{received}\n")
+    write(root, f"sys/class/net/{device}/statistics/tx_bytes", f"{sent}\n")
+
+
+def test_what_a_node_passes_on_for_others_is_not_this_computers_use(tmp_path):
+    connected(tmp_path)
+    check, mb = Traffic(), 10**6
+    moved(tmp_path, "eth0", 5000 * mb, 900 * mb)
+    moved(tmp_path, "myst0", 100 * mb, 700 * mb)
+    assert only(check, Context(root=tmp_path, now=100)) == {}
+
+    # A visitor downloads 60 MB and uploads 15: 75 in and 75 out on the line, beside our own.
+    moved(tmp_path, "eth0", 5105 * mb, 990 * mb)
+    moved(tmp_path, "myst0", 115 * mb, 745 * mb)
+    moved(tmp_path, "myst1", 0, 15 * mb)  # came since
+    values = only(check, Context(root=tmp_path, now=160))
+    assert values == {
+        "down_mbps": pytest.approx(4), "up_mbps": pytest.approx(2),
+        "visitors_mbps": pytest.approx(10),
+    }  # fmt: skip
+
+
+def test_far_more_than_usual_has_to_last_and_to_be_much(tmp_path):
+    connected(tmp_path)
+    check = Traffic()
+    usual = {"down_mbps": 0.01, "up_mbps": 0.2}
+
+    def rate(down, up):
+        moved(tmp_path, "eth0", 0, 0)
+        check._before = None
+        check.read(Context(root=tmp_path, now=0))
+        moved(tmp_path, "eth0", int(down * 60 / 8e-6), int(up * 60 / 8e-6))
+        return only(check, Context(root=tmp_path, now=60, usual=lambda metric, _: usual[metric]))
+
+    upload = rate(down=1, up=8)
+    assert (upload["down_x"], upload["up_x"]) == (pytest.approx(10), pytest.approx(40))
+    assert raised(check, upload, 1740) == {}
+    assert raised(check, upload, 1800) == {"up_x": 1}
+    assert raised(check, rate(down=2, up=2.5), 7200) == {}  # ten times little is little
+
+
+def test_traffic_without_a_connection_or_after_another_cable(tmp_path):
+    check = Traffic()
+    assert only(check, Context(root=tmp_path, now=1)) == {"down_mbps": 0, "up_mbps": 0}
+    connected(tmp_path)
+    moved(tmp_path, "eth0", 9000, 9000)
+    assert only(check, Context(root=tmp_path, now=2)) == {}
+    moved(tmp_path, "eth0", 10, 10)  # plugged in again: it counts from zero
+    assert only(check, Context(root=tmp_path, now=3)) == {}
+
+
+# -- speed ---------------------------------------------------------------------------------------
+
+
+class Server(BaseHTTPRequestHandler):
+    def do_GET(self):
+        size = int(self.path.partition("bytes=")[2])
+        self.server.asked.append(("down", size, self.headers["user-agent"]))
+        if self.server.refuses:
+            self.send_error(403)
+            return
+        self.send_response(200)
+        self.send_header("content-length", str(size))
+        self.end_headers()
+        self.wfile.write(bytes(size))
+
+    def do_POST(self):
+        size = int(self.headers["content-length"])
+        self.server.asked.append(("up", size, self.headers["user-agent"]))
+        self.rfile.read(size)
+
+    def log_message(self, *_):
+        pass
+
+
+@pytest.fixture
+def server(monkeypatch):
+    monkeypatch.setattr(speed, "DOWN_BYTES", 2_000_000)
+    monkeypatch.setattr(speed, "UP_BYTES", 1_000_000)
+    with ThreadingHTTPServer(("127.0.0.1", 0), Server) as server:
+        server.asked, server.refuses = [], False
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        monkeypatch.setenv(
+            "PRONIS_SENSES_SPEED_SERVER", f"http://127.0.0.1:{server.server_address[1]}"
+        )
+        yield server
+        server.shutdown()
+
+
+def test_a_real_download_and_upload_are_measured_and_no_name_is_given(tmp_path, server):
+    (reading,) = Speed().read(Context(root=tmp_path))
+    assert reading.fresh
+    assert reading.values["down_mbps"] > 0 and reading.values["up_mbps"] > 0
+    assert [(way, size) for way, size, _ in server.asked] == [
+        ("down", 2_000_000), ("up", 1_000_000)
+    ]  # fmt: skip
+    assert {agent for _, _, agent in server.asked} == {"desktop-senses"}
+
+
+def test_a_refused_test_waits_an_hour_before_the_next(tmp_path, server):
+    server.refuses, check = True, Speed()
+    with pytest.raises(RuntimeError, match="403"):
+        check.read(Context(root=tmp_path, now=0))
+    with pytest.raises(RuntimeError, match="tried again"):
+        check.read(Context(root=tmp_path, now=600))
+    assert len(server.asked) == 1
+    server.refuses = False
+    assert only(check, Context(root=tmp_path, now=3600))
+
+
+@pytest.fixture
+def results(monkeypatch):
+    """The speed check with the line's results given, and how often it was measured."""
+    given = []
+
+    def measure(ctx, server):
+        given[0] -= 1
+        return {"down_mbps": given.pop(1)}
+
+    monkeypatch.setattr(speed, "measure", measure)
+    return given
+
+
+BEFORE = [(day * 86400, 50.0) for day in range(9)]
+
+
+def test_one_test_a_day_and_a_slow_one_is_checked_once(results):
+    results[:] = [9, 20.0, 45.0]
+    check, ctx = Speed(), lambda now: Context(now=now, past=lambda *a: BEFORE if a[2] > 24 else [])
+    seen = [(only(check, ctx(now))["down_x"], results[0]) for now in range(0, 7200, 600)]
+    # Slow at first, measured again after an hour, and fine then: nothing to tell.
+    assert seen == [(0.4, 8)] * 6 + [(0.9, 7)] * 6
+    latch, rule = Latch(), check.rules[0]
+    for step, (times, _) in enumerate(seen):
+        latch.update(rule, {1: rule.warn}, {"down_x": times}, step * 600)
+        assert not latch.level
+
+    results[:] = [9, 20.0, 20.0]
+    check, latch = Speed(), Latch()
+    for now in range(0, 18000, 600):
+        latch.update(rule, {1: rule.warn}, only(check, ctx(now)), now)
+        assert bool(latch.level) is (now >= 4200)
+    assert results[0] == 7  # two tests, however long the line stays slow
+
+
+def test_a_restart_does_not_measure_again_and_an_old_result_is_not_kept_twice(results):
+    results[:] = [9, 50.0]
+    today = {"down_mbps": [(0, 48.0)]}
+    (reading,) = Speed().read(Context(past=lambda metric, *_: today.get(metric, [])))
+    assert (dict(reading.values), reading.fresh, results[0]) == ({"down_mbps": 48.0}, False, 9)
+
+
+def test_the_days_test_starts_at_five(monkeypatch):
+    import time
+
+    at = lambda *clock: time.mktime((2026, 12, 15, *clock, 0, 0, 0, -1))  # noqa: E731
+    assert speed.day_start(at(4, 59)) == at(5, 0) - 86400
+    assert speed.day_start(at(5, 0)) == at(5, 0)
+
+
+def test_the_speed_is_taken_once_the_line_is_up_to_speed():
+    slow_start = [(0.1, 1), (1.0, 250_000), (1.5, 625_000), (2.0, 1_000_000)]
+    assert speed.rate(slow_start) == pytest.approx(6)
+    assert speed.rate([(0.1, 5)]) is None
+
+
+# -- graphics ------------------------------------------------------------------------------------
+
+
+def nvidia_card(root, memory):
+    write(root, "sys/bus/pci/devices/0000:01:00.0/vendor", "0x10de\n")
+    write(root, "sys/bus/pci/devices/0000:01:00.0/class", "0x030000\n")
+    write(
+        root, "proc/driver/nvidia/gpus/0000:01:00.0/power",
+        "Runtime D3 status:          Enabled (fine-grained)\n"
+        f"Video Memory:               {memory}\n\nGPU Hardware Support:\n"
+        " Video Memory Self Refresh: Supported\n Video Memory Off:          Supported\n",
+    )  # fmt: skip
+
+
+def test_a_sleeping_card_is_never_asked(tmp_path, monkeypatch):
+    monkeypatch.setattr(graphics, "output", lambda argv: pytest.fail("this wakes the card"))
+    nvidia_card(tmp_path, "Off")
+    (reading,) = Graphics().read(Context(root=tmp_path))
+    assert (reading.subject, dict(reading.values)) == ("NVIDIA, asleep", {"busy_pct": 0})
+
+
+def test_an_awake_card_tells_its_heat_and_memory(tmp_path, monkeypatch):
+    nvidia_card(tmp_path, "Active")
+    monkeypatch.setattr(graphics, "output", lambda argv: "88, 97, 3000, 6000\n")
+    (reading,) = Graphics().read(Context(root=tmp_path))
+    assert reading.subject == "NVIDIA"
+    assert reading.values == {"card_c": 88, "busy_pct": 97, "memory_pct": 50}
+    assert raised(Graphics(), reading.values, 120) == {"card_c": 1}
+    monkeypatch.setattr(graphics, "output", lambda argv: "45, [N/A], [N/A], 6141\n")
+    (reading,) = Graphics().read(Context(root=tmp_path))
+    assert reading.values == {"card_c": 45}
+
+
+@pytest.mark.parametrize("file", graphics.IDLE)
+def test_an_intel_chip_is_busy_for_as_long_as_it_did_not_sleep(tmp_path, file):
+    write(tmp_path, "sys/class/drm/card1/device/vendor", "0x8086\n")
+    write(tmp_path, f"sys/class/drm/card1/{file}", "5000\n")
+    write(tmp_path, "sys/class/drm/card1-DP-1/status", "connected\n")
+    check = Graphics()
+    check.read(Context(root=tmp_path, now=10))
+    write(tmp_path, f"sys/class/drm/card1/{file}", "50000\n")
+    (reading,) = check.read(Context(root=tmp_path, now=70))
+    assert (reading.subject, reading.values["busy_pct"]) == ("Intel", pytest.approx(25))
+
+
+def test_a_computer_with_neither_has_no_graphics_reading(tmp_path):
+    assert Graphics().read(Context(root=tmp_path)) == []

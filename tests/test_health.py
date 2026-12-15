@@ -420,7 +420,11 @@ def test_the_view_carries_each_line_and_its_normal(box):
 
 RULES = [{"metric": "free", "below": True, "default": {"warn": 10, "critical": 5}},
          {"metric": "hot", "below": False, "default": {"warn": None, "critical": 95}}]  # fmt: skip
-DOCS = [{"id": "space", "rules": RULES}, {"id": "ram", "rules": [], "blames": "memory"}]
+UNITS = {rule["metric"]: {"unit": "%"} for rule in RULES}
+DOCS = [
+    {"id": "space", "rules": RULES, "metrics": UNITS},
+    {"id": "ram", "rules": [], "metrics": {}, "blames": "memory"},
+]
 
 
 def test_a_change_keeps_everything_else_in_the_file(tmp_path):

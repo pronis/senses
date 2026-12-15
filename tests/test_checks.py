@@ -26,7 +26,9 @@ def only(readings):
 
 def test_every_core_check_describes_each_number_it_holds_a_line_for():
     core = checks.core()
-    assert [check.id for check in core] == ["disk", "memory", "heat", "services"]
+    assert [check.id for check in core] == [
+        "disk", "memory", "heat", "graphics", "network", "speed", "traffic", "services",
+    ]  # fmt: skip
     for check in core:
         assert check.title and check.about and check.metrics and check.rules
         for rule in check.rules:
@@ -50,8 +52,8 @@ tmpfs /tmp tmpfs rw 0 0
 
 
 def test_only_memory_and_heat_can_be_a_sessions_doing():
-    blamed = {check.id: check.blames for check in checks.core()}
-    assert blamed == {"disk": "", "memory": "memory", "heat": "cpu", "services": ""}
+    blamed = {check.id: check.blames for check in checks.core() if check.blames}
+    assert blamed == {"memory": "memory", "heat": "cpu"}
 
 
 def test_only_real_disks_are_listed_and_each_once(tmp_path):

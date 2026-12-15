@@ -1,6 +1,6 @@
-"""`~/.config/pronis/senses.json`: which checks run on this computer, and the limits it
-changed. Read at each use, so a change needs no restart. A file that cannot be read is an
-error to show, never "nothing is set"."""
+"""`~/.config/pronis/senses.json`: which checks run on this computer, the limits it changed, and
+the checks of its own it adds under `own` (`checks/own.py`). Read at each use, so a change needs
+no restart. A file that cannot be read is an error to show, never "nothing is set"."""
 
 from __future__ import annotations
 
@@ -41,6 +41,8 @@ def load(file: Path) -> dict[str, Any]:
         raise SettingsError(f"{file.name} is not valid JSON: {exc}") from exc
     if not isinstance(data, dict) or not isinstance(data.get("checks", {}), dict):
         raise SettingsError(f"{file.name} is not a JSON object with a `checks` object")
+    if not isinstance(data.get("own", []), list):
+        raise SettingsError(f"`own` in {file.name} is not a list of checks")
     return data
 
 
@@ -116,20 +118,21 @@ def change(file: Path, checks: list[dict[str, Any]], asked: Any) -> None:
             raise InvalidChange("`tell` is true or false, for a check a terminal can cause")
         entry["tell"] = asked["tell"]
     if "limits" in asked:
-        entry["limits"] = _limits(doc["rules"], entry.get("limits"), asked["limits"])
+        entry["limits"] = _limits(doc, entry.get("limits"), asked["limits"])
         if not entry["limits"]:
             del entry["limits"]
     data["checks"] = {**data.get("checks", {}), doc["id"]: entry}
     save(file, data)
 
 
-def _limits(rules: list[dict[str, Any]], before: Any, asked: Any) -> dict[str, Any]:
+def _limits(doc: Mapping[str, Any], before: Any, asked: Any) -> dict[str, Any]:
+    rules, metrics = doc["rules"], doc["metrics"]
     if not isinstance(asked, dict):
         raise InvalidChange("`limits` is an object of metric to its lines")
     out = dict(before) if isinstance(before, dict) else {}
     for metric, lines in asked.items():
         rule = next((rule for rule in rules if rule["metric"] == metric), None)
-        if rule is None:
+        if rule is None or metrics[metric]["unit"] == "yes/no":
             raise InvalidChange(f"this check has no line for {metric!r}")
         if lines is None:  # back to the check's own
             out.pop(metric, None)
