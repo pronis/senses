@@ -52,7 +52,7 @@ class Graphics(Check):
             text(device / "vendor") == NVIDIA and text(device / "class").startswith("0x03")
             for device in (ctx.root / "sys/bus/pci/devices").glob("*")
         ):
-            readings += nvidia(ctx.root)
+            readings += nvidia(ctx.root, ctx.standing)
         return readings
 
     def _intel(self, card: Path, now: float) -> list[Reading]:
@@ -67,11 +67,11 @@ class Graphics(Check):
         return [Reading({"busy_pct": 100 * (1 - min(1, share))}, subject="Intel")]
 
 
-def nvidia(root: Path) -> list[Reading]:
+def nvidia(root: Path, standing: Iterable[str] = ()) -> list[Reading]:
     files = sorted((root / "proc/driver/nvidia/gpus").glob("*/power"))
-    if not files:  # no driver of NVIDIA's own, so no figures: an alert from before it went ends
+    if not files and standing:  # its driver is gone, and an alert ends only on an answer
         return [Reading({}, subject="NVIDIA")]
-    readings = []
+    readings = []  # none without a driver of NVIDIA's own: no card to name
     for number, file in enumerate(files, 1):
         name = "NVIDIA" if len(files) == 1 else f"NVIDIA {number}"
         if "Active" not in memory(text(file)):

@@ -83,7 +83,7 @@ def test_a_connection_with_ipv6_only_is_not_called_offline(tmp_path):
     assert offline.values["online"] == 0
     way_out = f"{none} 00 {none} 00 {via} 00000064 00000001 00000000 00000003     eth0\n"
     write(tmp_path, "proc/net/ipv6_route", unreachable + way_out)
-    for check in (Network(), Traffic()):
+    for check in (Network(), Traffic(), Speed()):
         with pytest.raises(RuntimeError, match="IPv6"):
             check.read(Context(root=tmp_path))
 
@@ -715,9 +715,11 @@ def test_a_speed_row_without_a_network_says_so(tmp_path):
         speed.Speed().read(Context(root=tmp_path))
 
 
-def test_a_card_whose_driver_went_away_answers_without_figures(tmp_path):
-    """No answer at all would leave an alert about its heat standing for good."""
+def test_a_card_without_its_driver_answers_only_to_end_an_alert(tmp_path):
+    """No answer at all left an alert about its heat standing for good, and an answer without
+    figures showed a card nothing can read as fine."""
     nvidia_card(tmp_path, "Active")
     (tmp_path / "proc/driver/nvidia/gpus/0000:01:00.0/power").unlink()
-    (reading,) = Graphics().read(Context(root=tmp_path))
+    assert Graphics().read(Context(root=tmp_path)) == []
+    (reading,) = Graphics().read(Context(root=tmp_path, standing={"graphics:NVIDIA": 60.0}))
     assert (reading.subject, reading.values) == ("NVIDIA", {})

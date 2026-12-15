@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 from senses import settings
 from senses.checks import Check, Context, Metric, Reading, Rule
 from senses.checks.network import TIMES
-from senses.checks.wire import LEAST_DAYS, counted, default_route, usual_place
+from senses.checks.wire import LEAST_DAYS, counted, default_route, only_ipv6, usual_place
 from senses.state import state_path
 
 SERVER = "https://speed.cloudflare.com"
@@ -77,6 +77,8 @@ class Speed(Check):
         self._tests: tuple[float, int] | None = None  # the day, and how many started in it
 
     def read(self, ctx: Context) -> Iterable[Reading]:
+        if only_ipv6(ctx.root):
+            raise RuntimeError("a connection with IPv6 only is not read yet")
         day = day_start(wall := time.time())
         if self._tests is None:
             self._tests = self._recall_tests(ctx, wall)
