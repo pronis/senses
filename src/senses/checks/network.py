@@ -13,7 +13,7 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from senses.checks import Check, Context, Metric, Reading, Rule, output
-from senses.checks.wire import Route, default_route
+from senses.checks.wire import Route, default_route, only_ipv6
 
 #: Cloudflare's resolver: it answers from a data centre near most people.
 OUTSIDE = "1.1.1.1"
@@ -109,6 +109,8 @@ class Network(Check):
         self._sent: deque[tuple[int, int]] = deque(maxlen=WINDOW + 1)
 
     def read(self, ctx: Context) -> Iterable[Reading]:
+        if only_ipv6(ctx.root):
+            raise RuntimeError("a connection with IPv6 only is not read yet")
         route = default_route(ctx.root)
         if route != self._route:  # another cable or Wi-Fi: its figures are its own
             if route:

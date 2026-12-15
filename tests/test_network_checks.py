@@ -54,6 +54,19 @@ def test_the_way_out_is_the_default_route_with_the_lowest_metric(tmp_path):
     assert default_route(tmp_path) is None
 
 
+def test_a_connection_with_ipv6_only_is_not_called_offline(tmp_path):
+    none, via = "0" * 32, "fe80" + "0" * 27 + "1"
+    unreachable = f"{none} 00 {none} 00 {none} ffffffff 00000001 00000000 00200200       lo\n"
+    write(tmp_path, "proc/net/ipv6_route", unreachable)
+    (offline,) = Network().read(Context(root=tmp_path))
+    assert offline.values["online"] == 0
+    way_out = f"{none} 00 {none} 00 {via} 00000064 00000001 00000000 00000003     eth0\n"
+    write(tmp_path, "proc/net/ipv6_route", unreachable + way_out)
+    for check in (Network(), Traffic()):
+        with pytest.raises(RuntimeError, match="IPv6"):
+            check.read(Context(root=tmp_path))
+
+
 # -- quality -------------------------------------------------------------------------------------
 
 PINGED = """\

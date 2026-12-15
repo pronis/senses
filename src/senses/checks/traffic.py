@@ -6,7 +6,7 @@ from collections.abc import Iterable
 
 from senses.checks import Check, Context, Metric, Reading, Rule
 from senses.checks.network import TIMES
-from senses.checks.wire import counted, default_route
+from senses.checks.wire import counted, default_route, only_ipv6
 
 #: A Mysterium node carries other people's traffic through network devices of its own, one per
 #: visitor. The kernel counts what passes each as it happens.
@@ -49,6 +49,8 @@ class Traffic(Check):
         self._before: tuple[float, str, dict[str, tuple[int, int]]] | None = None
 
     def read(self, ctx: Context) -> Iterable[Reading]:
+        if only_ipv6(ctx.root):
+            raise RuntimeError("a connection with IPv6 only is not read yet")
         route = default_route(ctx.root)
         if route is None:
             self._before = None
