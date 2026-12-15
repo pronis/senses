@@ -525,6 +525,8 @@ def _sound(check: Check, answer: Iterable[Reading]) -> list[Reading]:
     to end as its own error, not as the runner's."""
     readings = list(answer)
     for reading in readings:
+        if not isinstance(reading.subject, str):
+            raise ValueError(f"{reading.subject!r} is no name")
         for metric, value in reading.values.items():
             if metric not in check.metrics:
                 raise ValueError(f"it answered with {metric!r}, which is none of its figures")
@@ -542,8 +544,8 @@ def _words(watch: Watch, subject: str, fired: list[tuple[int, Rule]]) -> str:
     for _, rule in fired:
         try:
             said.append(rule.text.format(subject=subject, **values))
-        except KeyError:
-            continue  # a number in it is missing this time
+        except (LookupError, ValueError, TypeError, AttributeError):
+            continue  # a number in it is missing this time, or an addon's sentence is wrong
     return "; ".join(said)
 
 

@@ -163,6 +163,22 @@ def core() -> list[Check]:
     ]  # fmt: skip
 
 
+def _judgeable(check: Check) -> None:
+    """Says what the runner could not judge by, before it is asked to."""
+    figures = {rule.metric for rule in check.rules} | {r.also[0] for r in check.rules if r.also}
+    if odd := figures - check.metrics.keys():
+        raise ValueError(
+            f"the check {check.id} has a rule for {min(odd)!r}, which is none of its figures"
+        )
+    numbers = [check.interval_s, check.timeout_s]
+    for rule in check.rules:
+        numbers += [rule.margin, rule.hold_s, rule.remind_s, *(rule.also or ())[1:]]
+        numbers += [line for line in (rule.warn, rule.critical) if line is not None]
+    for number in numbers:
+        if not isinstance(number, (int, float)):
+            raise ValueError(f"the check {check.id} has {number!r} where a number belongs")
+
+
 def added(modules: Iterable[str]) -> list[Check]:
     """The checks other packages bring, by module. One that cannot be loaded is shown with the
     reason and costs only itself."""
@@ -178,12 +194,8 @@ def added(modules: Iterable[str]) -> list[Check]:
             if twice := sorted(mine.keys() & found.keys()):
                 raise ValueError(f"there is already a check called {twice[0]}")
             for check in mine.values():
-                if odd := {rule.metric for rule in check.rules} - check.metrics.keys():
-                    raise ValueError(
-                        f"the check {check.id} has a rule for {min(odd)!r}, "
-                        "which is none of its figures"
-                    )
-        except Exception as exc:  # noqa: BLE001 - another package's fault stays its own
+                _judgeable(check)
+        except (Exception, SystemExit) as exc:  # noqa: BLE001 - another package's fault stays its own
             spare = name.replace(".", "-")
             mine = {spare: Broken(spare, name, f"{type(exc).__name__}: {exc}")}
         found.update(mine)

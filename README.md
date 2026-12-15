@@ -60,7 +60,7 @@ The machine adapter also runs the health checks: each reads a few numbers, the r
 | `network` | delay and lost packets to the router and to one outside address, link speed, Wi-Fi signal | 3% lost for 11 minutes, or 3 times the usual delay for 5 | no connection for 2 minutes |
 | `speed`, off by default | a download and an upload once a day | half the usual, twice in a row | none |
 | `traffic` | bytes in and out, a Mysterium node's visitors left out | 10 times the usual for half an hour | none |
-| `crashes` | installed programs that crashed in 24 hours, from systemd-coredump's journal, and a start before this one that ended without a shutdown | one program 3 times, or such a start | none |
+| `crashes` | installed programs that crashed in 24 hours, from systemd-coredump's journal (one in a container or in a home folder is only counted), and a start before this one that ended without a shutdown | one program 3 times, or such a start | none |
 
 The percentage and days lines of `disk` count only while less than 100 GB is free, the 10 GB line only while less than 10% is, and a partition under 20 GB gets no days. A limit moved to alert sooner than the shipped one counts without such a second condition. A number this computer cannot give is left out, never guessed. `PRONIS_MACHINE_RAM_HIGH_PCT` and `PRONIS_MACHINE_CPU_HOT_C`, when set, move the memory and heat warnings too.
 
