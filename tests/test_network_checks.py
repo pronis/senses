@@ -392,6 +392,7 @@ def test_what_a_node_passes_on_for_others_is_not_this_computers_use(tmp_path):
     assert values == {
         "down_mbps": pytest.approx(4), "up_mbps": pytest.approx(2),
         "visitors_mbps": pytest.approx(10),
+        "month_down_gb": 0.03, "month_up_gb": 0.015, "month_visitors_gb": 0.075,
     }  # fmt: skip
 
 
@@ -414,9 +415,41 @@ def test_far_more_than_usual_has_to_last_and_to_be_much(tmp_path):
     assert raised(check, rate(down=2, up=2.5), 7200) == {}  # ten times little is little
 
 
+def test_the_months_total_adds_up_survives_a_restart_and_starts_again_next_month(
+    tmp_path, monkeypatch
+):
+    from senses.checks import traffic
+
+    connected(tmp_path)
+    gb, clock = 10**9, [time.mktime((2026, 12, 31, 23, 50, 0, 0, 0, -1))]
+    monkeypatch.setattr(traffic.time, "time", lambda: clock[0])
+    check = Traffic()
+    moved(tmp_path, "eth0", 0, 0)
+    moved(tmp_path, "myst0", 0, 0)
+    assert only(check, Context(root=tmp_path, now=0)) == {}
+    moved(tmp_path, "eth0", 3 * gb, 1 * gb)
+    moved(tmp_path, "myst0", gb // 4, gb // 4)  # half a GB on the line each way
+    values = only(check, Context(root=tmp_path, now=60))
+    assert (values["month_down_gb"], values["month_up_gb"]) == (2.5, 0.5)
+    assert values["month_visitors_gb"] == 0.5
+
+    restarted = Traffic()  # what the kernel counted meanwhile is lost, the month is not
+    assert only(restarted, Context(root=tmp_path, now=70)) == {}
+    moved(tmp_path, "eth0", 5 * gb, 2 * gb)
+    values = only(restarted, Context(root=tmp_path, now=130))
+    assert (values["month_down_gb"], values["month_up_gb"]) == (4.5, 1.5)
+
+    clock[0] += 3600  # January
+    moved(tmp_path, "eth0", 6 * gb, 2 * gb)
+    values = only(restarted, Context(root=tmp_path, now=190))
+    assert (values["month_down_gb"], values["month_up_gb"]) == (1, 0)
+    assert values["month_visitors_gb"] == 0
+
+
 def test_traffic_without_a_connection_or_after_another_cable(tmp_path):
     check = Traffic()
-    assert only(check, Context(root=tmp_path, now=1)) == {"down_mbps": 0, "up_mbps": 0}
+    offline = only(check, Context(root=tmp_path, now=1))
+    assert offline == {"down_mbps": 0, "up_mbps": 0, "month_down_gb": 0, "month_up_gb": 0}
     connected(tmp_path)
     moved(tmp_path, "eth0", 9000, 9000)
     assert only(check, Context(root=tmp_path, now=2)) == {}

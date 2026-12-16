@@ -2,17 +2,24 @@
 
 from __future__ import annotations
 
+import json
+import time
 from collections.abc import Iterable
+from typing import Any
 
+from senses import settings
 from senses.checks import Check, Context, Metric, Reading, Rule
 from senses.checks.network import TIMES
 from senses.checks.wire import counted, default_route, only_ipv6
+from senses.state import state_path
 
 #: A Mysterium node carries other people's traffic through network devices of its own, one per
 #: visitor. The kernel counts what passes each as it happens.
 VISITORS = "myst*"
 #: Usual is never taken for less than this, or the first web page at a quiet hour is 100 times it.
 LEAST_USUAL = 0.1
+#: This month's totals in GB, kept across restarts: what the kernel counts starts again at zero.
+MONTH = ("month_down_gb", "month_up_gb", "month_visitors_gb")
 
 
 class Traffic(Check):
@@ -29,6 +36,9 @@ class Traffic(Check):
         "visitors_mbps": Metric("Passed on by Mysterium", "Mbit/s"),
         "down_x": Metric("Receiving", TIMES, keep=False),
         "up_x": Metric("Sending", TIMES, keep=False),
+        "month_down_gb": Metric("Received this month", "GB", keep=False),
+        "month_up_gb": Metric("Sent this month", "GB", keep=False),
+        "month_visitors_gb": Metric("Passed on by Mysterium this month", "GB", keep=False),
     }
     rules = (
         Rule(
@@ -47,6 +57,7 @@ class Traffic(Check):
 
     def __init__(self) -> None:
         self._before: tuple[float, str, dict[str, tuple[int, int]]] | None = None
+        self._month: dict[str, Any] | None = None
 
     def read(self, ctx: Context) -> Iterable[Reading]:
         if only_ipv6(ctx.root):
@@ -54,7 +65,9 @@ class Traffic(Check):
         route = default_route(ctx.root)
         if route is None:
             self._before = None
-            return [Reading({"down_mbps": 0.0, "up_mbps": 0.0})]
+            month = self._add((0, 0, 0))
+            del month["month_visitors_gb"]
+            return [Reading({"down_mbps": 0.0, "up_mbps": 0.0, **month})]
         visitors = [path.name for path in (ctx.root / "sys/class/net").glob(VISITORS)]
         counts = {
             name: count for name in (route.device, *visitors) if (count := counted(ctx.root, name))
@@ -77,12 +90,35 @@ class Traffic(Check):
             max(0, sum(counts[name]) - sum(was.get(name, (0, 0)))) for name in visitors
             if name in counts
         )  # fmt: skip
-        down, up = (max(0, bytes_ - passed) * 8e-6 / seconds for bytes_ in moved)
-        values = {"down_mbps": down, "up_mbps": up}
+        own = [max(0, bytes_ - passed) for bytes_ in moved]
+        down, up = (bytes_ * 8e-6 / seconds for bytes_ in own)
+        values = {"down_mbps": down, "up_mbps": up, **self._add((*own, passed))}
         if visitors:
             values["visitors_mbps"] = passed * 8e-6 / seconds
+        else:
+            del values["month_visitors_gb"]
         for metric, times in (("down_mbps", "down_x"), ("up_mbps", "up_x")):
             usual = ctx.usual(metric, "")
             if usual is not None:
                 values[times] = values[metric] / max(usual, LEAST_USUAL)
         return [Reading(values)]
+
+    def _add(self, moved: tuple[int, int, int]) -> dict[str, float]:
+        """Adds bytes (received, sent, passed on) to this month's totals and gives them in GB."""
+        month = time.strftime("%Y-%m", time.localtime(time.time()))
+        if self._month is None:
+            try:
+                kept = json.loads(state_path("traffic.json").read_text())
+                self._month = {"month": kept["month"], **{m: float(kept[m]) for m in MONTH}}
+            except (OSError, ValueError, TypeError, KeyError):
+                self._month = {"month": month}  # none yet, or unreadable: counted from now
+        if self._month["month"] != month:
+            self._month = {"month": month}
+        for metric, bytes_ in zip(MONTH, moved, strict=True):
+            self._month[metric] = self._month.get(metric, 0.0) + bytes_ / 1e9
+        if any(moved):
+            try:
+                settings.save(state_path("traffic.json"), self._month)
+            except OSError:
+                pass  # a full disk: counted until the next restart
+        return {m: round(self._month[m], 3) for m in MONTH}
