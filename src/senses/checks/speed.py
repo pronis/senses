@@ -11,12 +11,20 @@ import os
 import statistics
 import time
 from collections.abc import Callable, Iterable
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from senses import settings
-from senses.checks import Check, Context, Metric, Reading, Rule
+from senses.checks import Check, Context, Metric, Reading, Rule, output
 from senses.checks.network import TIMES
-from senses.checks.wire import LEAST_DAYS, counted, default_route, only_ipv6, usual_place
+from senses.checks.wire import (
+    counted,
+    default_route,
+    only_ipv6,
+    own_devices,
+    place_of,
+    usual_place,
+)  # fmt: skip
 from senses.state import state_path
 
 SERVER = "https://speed.cloudflare.com"
@@ -27,8 +35,11 @@ SECONDS = 8.0
 HOUR = 5
 #: A slow result is measured once more after this long, and tells only if it is slow again.
 AGAIN_S = 3600.0
-#: Usual is the middle of the last two weeks' results, from this many on.
+#: Usual is the middle of the last two weeks' results, from this many on. Until there are
+#: that many, a day has up to MOST_TESTS tests, so it is known on the second day.
 LEAST_RESULTS = 5
+#: A result is kept within this long of its test's start, and tests are an hour apart.
+SAME_TEST_S = 1200.0
 #: Slow is this many times the usual.
 SLOW = 0.5
 #: Tests a day, failed ones included: each can cost the whole download.
@@ -42,8 +53,8 @@ class Speed(Check):
     title = "Internet speed"
     about = (
         f"A download and an upload of at most {DOWN_BYTES // 10**6} and {UP_BYTES // 10**6} MB "
-        "once a day, from Cloudflare's speed test. A slow result is measured once more an hour "
-        "later."
+        f"once a day, and up to {MOST_TESTS} times a day until {LEAST_RESULTS} results tell what "
+        "is usual, from Cloudflare's speed test. A slow result is measured once more an hour later."
     )
     interval_s = 600.0
     timeout_s = 60.0
@@ -72,9 +83,12 @@ class Speed(Check):
         self._server = os.environ.get("PRONIS_SENSES_SPEED_SERVER") or SERVER
         self._last: dict[str, float] | None = None
         self._at = 0.0
+        self._place: str | None = None
         self._again = False  # a slow result is to be measured once more
         self._not_before = float("-inf")
         self._tests: tuple[float, int] | None = None  # the day, and how many started in it
+        #: The network of each test run before the usual one was known, by when it began.
+        self._where: dict[str, str] = {}
 
     def read(self, ctx: Context) -> Iterable[Reading]:
         if only_ipv6(ctx.root):
@@ -82,41 +96,59 @@ class Speed(Check):
         day = day_start(wall := time.time())
         if self._tests is None:
             self._tests = self._recall_tests(ctx, wall)
+        route = default_route(ctx.root)
+        self._place = place_of(ctx.root, route) if route else None
         if self._last is None:
             self._recall(ctx, day, wall)
         if self._tests[0] != day:
             self._tests = (day, 0)
-        route = default_route(ctx.root)
         here = usual_place(ctx.root, route)
         due = (
-            here is True  # and not while that is still being found out: it may be a hotspot
-            and (self._at < day or self._again)
-            and ctx.now >= self._not_before
+            ctx.now >= self._not_before
             and self._tests[1] < MOST_TESTS
-        )
+            and (
+                self._at < day or (self._again and here)
+                or len(self._results(ctx, "down_mbps")) < LEAST_RESULTS
+            )
+            # While the usual network is still being found out this may be a phone's hotspot.
+            and (here or (here is None and metered(ctx.root) is False))
+        )  # fmt: skip
         if due:
             # Whatever happens, not a test every ten minutes.
             self._not_before, self._tests = ctx.now + AGAIN_S, (day, self._tests[1] + 1)
+            self._where = {
+                at: where for at, where in self._where.items() if float(at) > wall - 15 * 86400
+            }
+            if here is None and self._place:
+                self._where[str(wall)] = self._place
+            kept = {"day": day, "tests": self._tests[1], "at": wall, "where": self._where}
             try:
-                settings.save(
-                    state_path("speed.json"), {"day": day, "tests": self._tests[1], "at": wall}
-                )
+                settings.save(state_path("speed.json"), kept)
             except OSError:
                 pass  # a full disk: counted until the next restart
             if not (result := measure(ctx, self._server)):
                 raise RuntimeError("too little got through to tell the speed")
             self._at = wall
-            self._judge(result, {metric: results(ctx, metric) for metric, _ in WAYS})
-        if self._last is None:
             if here:
-                raise RuntimeError("the last test did not get through; it is tried again later")
+                self._judge(result, {metric: self._results(ctx, metric) for metric, _ in WAYS})
+            else:
+                self._last, self._again = dict(result), False  # shown, never told
+        if self._last is None:
             if route is None:
-                raise RuntimeError("not measured while this computer is offline")
-            raise RuntimeError(
-                "measured only on the network this computer is on most days"
-                + (f"; finding out which takes at least {LEAST_DAYS} days" if here is None else "")
-            )
-        return [Reading(self._last, fresh=due)]
+                raise RuntimeError("not measured while offline")
+            if here is False and self._place:  # None: the router has not answered yet
+                raise RuntimeError("only measured on your usual network")
+            if here is None and (paid := metered(ctx.root)) is not False:
+                raise RuntimeError(
+                    "not measured on a metered network" if paid
+                    else "first test once your usual network is known"
+                )  # fmt: skip
+            raise RuntimeError("no result yet; tried again later")
+        last = self._last
+        # Nothing is compared before the usual network is known.
+        if here is None and route is not None:
+            last = {metric: last[metric] for metric, _ in WAYS if metric in last}
+        return [Reading(last, fresh=due)]
 
     def _judge(
         self, result: dict[str, float], before: dict[str, list[tuple[float, float]]]
@@ -137,7 +169,8 @@ class Speed(Check):
         try:
             said = json.loads(state_path("speed.json").read_text())
             day, tests, at = float(said["day"]), int(said["tests"]), float(said["at"])
-        except (OSError, ValueError, TypeError, KeyError):
+            self._where = {str(float(at)): str(on) for at, on in said.get("where", {}).items()}
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
             return (0.0, 0)
         self._wait(ctx, at, wall)
         return (day, tests)
@@ -149,7 +182,7 @@ class Speed(Check):
 
     def _recall(self, ctx: Context, day: float, wall: float) -> None:
         """Today's result, when the runner was restarted since."""
-        past = {metric: results(ctx, metric) for metric, _ in WAYS}
+        past = {metric: self._results(ctx, metric) for metric, _ in WAYS}
         today = {name: found[-1] for name, found in past.items() if found and found[-1][0] >= day}
         if today:
             self._at = max(at for at, _ in today.values())
@@ -160,10 +193,27 @@ class Speed(Check):
             if self._again:
                 self._wait(ctx, self._at, wall)
 
+    def _results(self, ctx: Context, metric: str) -> list[tuple[float, float]]:
+        """The kept results that say something about the network this computer is on now."""
+        # Each as it was measured: averaged down, two tests an hour apart become one.
+        return [
+            (at, value) for at, value in ctx.past(metric, "", 14 * 24, 14 * 24 * 60)
+            if all(
+                on == self._place for began, on in self._where.items()
+                if abs(at - float(began)) < SAME_TEST_S
+            )
+        ]  # fmt: skip
 
-def results(ctx: Context, metric: str) -> list[tuple[float, float]]:
-    # Each as it was measured: averaged down, two tests an hour apart become one.
-    return ctx.past(metric, "", 14 * 24, 14 * 24 * 60)
+
+def metered(root: Path) -> bool | None:
+    """Whether NetworkManager takes this connection for one paid by the megabyte, or None when
+    it does not say. It calls a VPN not metered whatever that runs over, so a VPN is not asked.
+    Android's hotspots say it themselves; an iPhone's is not recognised."""
+    ask = ["env", "LC_ALL=C", "nmcli", "-g", "GENERAL.METERED", "device", "show"]
+    said = [(output([*ask, device]) or "").split(" ")[0].strip() for device in own_devices(root)]
+    if "yes" in said:
+        return True
+    return False if said and set(said) == {"no"} else None
 
 
 def day_start(wall: float) -> float:

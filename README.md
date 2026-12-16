@@ -58,7 +58,7 @@ The machine adapter also runs the health checks: each reads a few numbers, the r
 | `services` | Pronis units stopped or restarting, errors each logged in an hour | down for a minute, or 100 errors | down for 10 minutes |
 | `graphics` | an awake NVIDIA card's temperature, use and memory; an Intel chip's use | 87 °C for 2 minutes | 93 °C for 2 minutes |
 | `network` | delay and lost packets to the router and to one outside address, link speed, Wi-Fi signal | 3% lost for 11 minutes, or 3 times the usual delay for 5 | no connection for 2 minutes |
-| `speed`, off by default | a download and an upload once a day | half the usual, twice in a row | none |
+| `speed`, off by default | a download and an upload once a day, up to three times a day until five results exist | half the usual, twice in a row | none |
 | `traffic` | bytes in and out, a Mysterium node's visitors left out | 10 times the usual for half an hour | none |
 | `crashes` | installed programs that crashed in 24 hours, from systemd-coredump's journal (one in a container or in a home folder is only counted), and a start before this one that ended without a shutdown | one program 3 times, or such a start | none |
 

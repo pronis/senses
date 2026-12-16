@@ -63,7 +63,7 @@ def usual_place(root: Path, route: Route | None) -> bool | None:
     What is usual was learned there, and says nothing about a phone's hotspot or another home."""
     if route is None:
         return None
-    if (place := _place(root, route)) is None:
+    if (place := place_of(root, route)) is None:
         return False  # the router has not answered yet
     file, now = state_path("networks.json"), time.time()
     try:
@@ -102,7 +102,7 @@ def usual_place(root: Path, route: Route | None) -> bool | None:
     return here > others and place == max(ways, key=lambda name: (before[name], -len(name)))
 
 
-def _place(root: Path, route: Route) -> str | None:
+def place_of(root: Path, route: Route) -> str | None:
     """A network's name: its router's hardware address, the same by cable and by Wi-Fi. A VPN is
     named with the network it runs over, or a VPN used every day would hide a hotspot."""
     # shortcut: a VPN that takes the other default route away hides it all the same.
@@ -113,6 +113,14 @@ def _place(root: Path, route: Route) -> str | None:
             return None if hardware is None else " ".join([*name, hardware])
         name.append(way.device)
     return " ".join(name)
+
+
+def own_devices(root: Path) -> list[str]:
+    """The devices with a way out of their own: a VPN's is left out, the one it runs over not."""
+    return [
+        way.device for way in _default_routes(root)
+        if way.router and not _no_hardware(root, way.device)
+    ]  # fmt: skip
 
 
 def _no_hardware(root: Path, device: str) -> bool:

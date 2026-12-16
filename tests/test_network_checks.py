@@ -484,7 +484,7 @@ def test_a_refused_test_waits_an_hour_before_the_next(tmp_path, server):
     server.refuses, check = True, Speed()
     with pytest.raises(RuntimeError, match="403"):
         check.read(Context(root=tmp_path, now=0))
-    with pytest.raises(RuntimeError, match="tried again"):
+    with pytest.raises(RuntimeError, match="tried again later"):
         check.read(Context(root=tmp_path, now=600))
     assert len(server.asked) == 1
     server.refuses = False
@@ -502,19 +502,70 @@ def test_a_server_that_refuses_all_day_is_asked_three_times(tmp_path, server):
 def test_a_refused_upload_does_not_repeat_the_download(tmp_path, server, monkeypatch):
     monkeypatch.setattr(speed, "UP_BYTES", 50_000_000)  # more than the two sockets hold unread
     server.refuses_uploads, check = True, Speed()
+    known = lambda *_: BEFORE  # noqa: E731
     for now in range(0, 8 * 3600, 600):
-        values = only(check, Context(root=tmp_path, now=now))
+        values = only(check, Context(root=tmp_path, now=now, past=known))
         assert values["down_mbps"] > 0
         assert "up_mbps" not in values
     assert [way for way, *_ in server.asked] == ["down", "up"]
 
 
-def test_the_speed_is_measured_only_on_the_usual_network(tmp_path, server, monkeypatch):
-    connected(tmp_path, hardware=HOTSPOT)  # paid by the megabyte
-    with pytest.raises(RuntimeError, match="most days"):
+def nmcli(monkeypatch, said):
+    monkeypatch.setattr(speed, "output", lambda argv: said)
+
+
+def test_another_network_than_the_usual_one_is_not_measured(tmp_path, server, monkeypatch):
+    nmcli(monkeypatch, "no (guessed)\n")
+    connected(tmp_path, hardware=HOTSPOT)
+    with pytest.raises(RuntimeError, match="usual network"):
         Speed().read(Context(root=tmp_path))
-    state_path("networks.json").unlink()  # the first day: nothing says it is a hotspot
-    with pytest.raises(RuntimeError, match="takes at least 3 days"):
+    assert server.asked == []
+
+
+@pytest.mark.parametrize(
+    ("said", "why"),
+    [("yes (guessed)\n", "metered"), ("unknown\n", "once your usual"), (None, "once your usual")],
+)  # fmt: skip
+def test_in_the_first_days_a_network_that_may_be_paid_for_is_not_measured(
+    tmp_path, server, monkeypatch, said, why
+):
+    state_path("networks.json").unlink()
+    nmcli(monkeypatch, said)
+    with pytest.raises(RuntimeError, match=why):
+        Speed().read(Context(root=tmp_path))
+    assert server.asked == []
+
+
+def test_in_the_first_days_an_unmetered_network_is_measured_and_nothing_is_told(
+    tmp_path, server, monkeypatch
+):
+    state_path("networks.json").unlink()
+    nmcli(monkeypatch, "no (guessed)\n")
+    usual = lambda *_: [(day * 86400, 1e6) for day in range(9)]  # noqa: E731
+    values = only(Speed(), Context(root=tmp_path, past=usual))
+    assert values["down_mbps"] > 0
+    assert "down_x" not in values  # a million times slower than before, and still not judged
+    day = speed.day_start(time.time())
+    today = lambda *_: [*usual(), (day + 60, 1.0), (day + 4000, 1.0)]  # noqa: E731
+    again = only(Speed(), Context(root=tmp_path, past=today))  # after a restart
+    assert again == {"down_mbps": 1.0, "up_mbps": 1.0}
+
+
+def test_a_slow_result_found_after_a_restart_in_the_first_days_is_not_measured_again(
+    tmp_path, server, monkeypatch
+):
+    state_path("networks.json").unlink()
+    nmcli(monkeypatch, "no (guessed)\n")
+    begun = speed.day_start(time.time())
+    past = lambda *_: [*[(day * 86400, 50.0) for day in range(9)], (begun, 1.0)]  # noqa: E731
+    late = Context(root=tmp_path, past=past, now=2 * 3600)
+    assert only(Speed(), late) == {"down_mbps": 1.0, "up_mbps": 1.0}
+    assert server.asked == []
+
+
+def test_a_router_that_has_not_answered_yet_is_not_called_another_network(tmp_path, server):
+    connected(tmp_path, hardware="00:00:00:00:00:00")
+    with pytest.raises(RuntimeError, match="no result yet"):
         Speed().read(Context(root=tmp_path))
     assert server.asked == []
 
@@ -620,6 +671,45 @@ def test_a_second_test_that_fails_is_tried_again_and_tells_nothing_meanwhile(mon
 def test_the_first_results_have_no_usual_and_are_not_judged_later_either(monkeypatch):
     line = Line(monkeypatch, [SLOW], BEFORE[:4]).run(8)
     assert (line.tests, line.told) == (1, [])
+
+
+def test_going_offline_does_not_end_the_alert_about_a_slow_line(tmp_path, monkeypatch):
+    line = Line(monkeypatch, [SLOW, SLOW], BEFORE).run(2)
+    monkeypatch.setattr(speed, "usual_place", lambda *_: None)
+    (reading,) = line.check.read(Context(root=tmp_path, now=8000, past=line.past))
+    assert reading.values["down_x"] == pytest.approx(0.4)
+
+
+def test_a_vpn_does_not_hide_that_it_runs_over_a_hotspot(tmp_path, monkeypatch):
+    vpn = "tun0\t00000000\t00000000\t0001\t0\t0\t50\t00000000\t0\t0\t0\n"
+    write(tmp_path, "sys/class/net/tun0/flags", "0x1091\n")
+    said = lambda argv: {"tun0": "no (guessed)\n", "wlo1": "yes (guessed)\n"}.get(argv[-1])  # noqa: E731
+    monkeypatch.setattr(speed, "output", said)
+    heading, wifi = ROUTES.splitlines(keepends=True)[:2]
+    connected(tmp_path, heading + wifi + vpn)
+    assert speed.metered(tmp_path) is True
+    connected(tmp_path, heading + vpn)  # the VPN took the other way out of the list
+    assert speed.metered(tmp_path) is None
+
+
+def test_what_was_measured_elsewhere_before_home_was_known_is_not_held_against_home(
+    tmp_path, server, monkeypatch
+):
+    nmcli(monkeypatch, "no (guessed)\n")
+    state_path("networks.json").unlink()
+    connected(tmp_path, hardware="aa:00:00:00:00:01")  # a cafe with a fast line
+    only(Speed(), Context(root=tmp_path))
+    kept = lambda *_: [*[(day * 86400, 50.0) for day in range(5)], (time.time(), 1e9)]  # noqa: E731
+    connected(tmp_path)
+    with pytest.raises(RuntimeError, match="no result yet"):  # the cafe's is not shown as home's
+        Speed().read(Context(root=tmp_path, past=kept))
+    connected(tmp_path, hardware="aa:00:00:00:00:01")
+    assert only(Speed(), Context(root=tmp_path, past=kept))["down_mbps"] == 1e9
+
+
+def test_until_there_is_a_usual_a_day_has_three_tests(monkeypatch):
+    assert Line(monkeypatch, [GOOD] * 4, []).run(12).tests == 3
+    assert Line(monkeypatch, [GOOD] * 4, BEFORE[:3]).run(12).tests == 2
 
 
 def test_a_restart_between_the_two_tests_still_needs_both(monkeypatch):
