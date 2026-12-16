@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import time
 from collections.abc import Iterable
 from typing import Any
@@ -117,6 +118,8 @@ class Traffic(Check):
                 self._totals = json.loads(state_path("traffic.json").read_text())
                 for metric in (*MONTH, *DAY):
                     self._totals[metric] = float(self._totals.get(metric, 0.0))
+                    if not math.isfinite(self._totals[metric]):
+                        raise ValueError(metric)  # NaN would break the panel's JSON
             except (OSError, ValueError, TypeError, AttributeError):
                 self._totals = {}  # none yet, or unreadable: counted from now
         for period, metrics, form in (("month", MONTH, "%Y-%m"), ("day", DAY, "%Y-%m-%d")):

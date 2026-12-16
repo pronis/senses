@@ -482,11 +482,12 @@ def test_a_total_of_the_day_is_its_highest_value_that_day_the_last_hour_included
             for half in range(48):
                 at = local(day, half // 2, 30 * (half % 2))
                 history.add_minute(at, {"day_gb": (half / 10, half / 10)})
-        history.add_minute(local(16, 0), {"day_gb": (0.2, 0.3)})
+        # The last reading of the 15th, taken just after midnight, lands in the 16th's first minute.
+        history.add_minute(local(16, 0), {"day_gb": (4.75, 4.8)})
         history.add_minute(local(16, 0, 30), {"day_gb": (0.6, 0.7)})  # an hour not summed yet
         history._db.execute("INSERT INTO hours VALUES ('day_gb', ?, 9, 2)", (local(1, 12),))
         assert history.days("day_gb", local(10, 0)) == [
-            (local(14, 0), 4.7), (local(15, 0), 4.7), (local(16, 0), 0.7)
+            (local(14, 0), 4.7), (local(15, 0), 4.8), (local(16, 0), 0.7)
         ]  # fmt: skip
         assert history.days("other", local(10, 0)) == []
 

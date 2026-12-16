@@ -114,12 +114,21 @@ class History:
         that starts again each day came to. The hour still in minutes is included."""
         rows = self._db.execute(
             """SELECT at, high FROM hours WHERE metric = ? AND at >= ?
-               UNION ALL SELECT at, high FROM minutes WHERE metric = ? AND at >= ?""",
+               UNION ALL SELECT at, high FROM minutes WHERE metric = ? AND at >= ?
+               ORDER BY at""",
             (metric, since, metric, since),
         )
         days: dict[float, float] = {}
         for row in rows:
-            day = time.mktime(time.localtime(row["at"])[:3] + (0, 0, 0, 0, 0, -1))
+            day = _day(row["at"])
+            if row["at"] - 60 < day:
+                # The first minute (or summed hour) of a day can hold the last reading of the day
+                # before, taken just after midnight: it counts for that day, never for this one.
+                # shortcut: a summed first hour is lost to its own day, which matters only when
+                # the computer went off before one in the morning.
+                if (before := _day(row["at"] - 60)) in days:
+                    days[before] = max(days[before], row["high"])
+                continue
             days[day] = max(days.get(day, row["high"]), row["high"])
         return sorted(days.items())
 
@@ -218,3 +227,8 @@ class History:
 def _slot(at: float) -> tuple[bool, int]:
     local = time.localtime(at)
     return local.tm_wday >= 5, local.tm_hour
+
+
+def _day(at: float) -> float:
+    """The start of the day here that this moment falls in."""
+    return time.mktime(time.localtime(at)[:3] + (0, 0, 0, 0, 0, -1))

@@ -474,6 +474,23 @@ def test_the_days_total_starts_again_at_midnight_and_survives_a_restart(tmp_path
     assert values["day_down_gb"] == 2
 
 
+@pytest.mark.parametrize("kept", ['{"month_down_gb": NaN}', '{"day_up_gb": Infinity}', "[1]", "{"])
+def test_a_spoiled_saved_total_counts_from_now(tmp_path, kept):
+    from senses.checks.traffic import state_path
+
+    state_path("traffic.json").parent.mkdir(parents=True, exist_ok=True)
+    now = {"month": time.strftime("%Y-%m"), "day": time.strftime("%Y-%m-%d")}
+    state_path("traffic.json").write_text(kept.replace("{", "{" + json.dumps(now)[1:-1] + ", ", 1))
+    connected(tmp_path)
+    check = Traffic()
+    moved(tmp_path, "eth0", 0, 0)
+    only(check, Context(root=tmp_path, now=0))
+    moved(tmp_path, "eth0", 10**9, 10**9)
+    values = only(check, Context(root=tmp_path, now=60))
+    totals = ("month_down_gb", "month_up_gb", "day_down_gb", "day_up_gb")
+    assert [values[m] for m in totals] == [1] * 4
+
+
 def test_traffic_without_a_connection_or_after_another_cable(tmp_path):
     check = Traffic()
     offline = only(check, Context(root=tmp_path, now=1))
