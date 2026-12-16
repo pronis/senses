@@ -109,6 +109,20 @@ class History:
         )
         return [(row["slot"], row["mean"]) for row in rows]
 
+    def days(self, metric: str, since: float) -> list[tuple[float, float]]:
+        """The highest value of each day since then, by the start of the day here: what a total
+        that starts again each day came to. The hour still in minutes is included."""
+        rows = self._db.execute(
+            """SELECT at, high FROM hours WHERE metric = ? AND at >= ?
+               UNION ALL SELECT at, high FROM minutes WHERE metric = ? AND at >= ?""",
+            (metric, since, metric, since),
+        )
+        days: dict[float, float] = {}
+        for row in rows:
+            day = time.mktime(time.localtime(row["at"])[:3] + (0, 0, 0, 0, 0, -1))
+            days[day] = max(days.get(day, row["high"]), row["high"])
+        return sorted(days.items())
+
     def normal(self, metric: str, now: float) -> dict[str, Any]:
         """The usual value for this hour of this kind of day (a weekday or the weekend), or how
         many days are in so far while it is still learning."""

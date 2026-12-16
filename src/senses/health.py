@@ -33,6 +33,8 @@ AT_ONCE = 3
 AGAIN_S = 3600.0
 #: The runner writes every 15 s; a copy older than this means it is not running.
 STALE_S = 60.0
+#: How many days of bars a total that starts again each day gets in the panel.
+DAYS_SHOWN = 31
 #: `also` lets go this far past its line, so the pair does not flap on the second number.
 ALSO_SLACK = 0.1
 #: Past this it is no figure of a computer, and the history cannot hold a whole number that large.
@@ -502,7 +504,7 @@ class Runner:
             "own": watch.entry,
             "picks": check.picks,
             "metrics": {
-                name: {"label": m.label, "unit": m.unit, "keep": m.keep}
+                name: {"label": m.label, "unit": m.unit, "keep": m.keep, "daily": m.daily}
                 for name, m in check.metrics.items()
             },
             "readings": [
@@ -584,6 +586,9 @@ def view(history: History, settings_file: Path, at: float | None = None) -> dict
                         "day": _thin(history.series(name, at - DAY_S)),
                         "normal": history.normal(name, at),
                     }
+                    if check["metrics"][metric].get("daily"):
+                        days = history.days(name, at - DAYS_SHOWN * DAY_S)
+                        reading["lines"][metric]["days"] = [[d, round(v, 2)] for d, v in days]
     acts = history.acts()
     alerts = history.alerts()
     for alert in alerts:

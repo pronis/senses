@@ -472,6 +472,25 @@ def test_minutes_become_hours_and_old_ones_go(tmp_path):
         assert history._db.execute("SELECT count(*) FROM hours").fetchone()[0] == 2
 
 
+def test_a_total_of_the_day_is_its_highest_value_that_day_the_last_hour_included(tmp_path):
+    def local(day, hour, minute=0):
+        return time.mktime((2026, 12, day, hour, minute, 0, 0, 0, -1))
+
+    with closing(History(tmp_path / "h.db")) as history:
+        # Today's total so far, read each half hour; it starts again at midnight.
+        for day in (14, 15):
+            for half in range(48):
+                at = local(day, half // 2, 30 * (half % 2))
+                history.add_minute(at, {"day_gb": (half / 10, half / 10)})
+        history.add_minute(local(16, 0), {"day_gb": (0.2, 0.3)})
+        history.add_minute(local(16, 0, 30), {"day_gb": (0.6, 0.7)})  # an hour not summed yet
+        history._db.execute("INSERT INTO hours VALUES ('day_gb', ?, 9, 2)", (local(1, 12),))
+        assert history.days("day_gb", local(10, 0)) == [
+            (local(14, 0), 4.7), (local(15, 0), 4.7), (local(16, 0), 0.7)
+        ]  # fmt: skip
+        assert history.days("other", local(10, 0)) == []
+
+
 def test_normal_is_this_hour_of_this_kind_of_day_once_two_weeks_are_in(tmp_path):
     def local(day, hour):
         return time.mktime((2026, 11, day, hour, 0, 0, 0, 0, -1))
@@ -506,6 +525,26 @@ def test_the_view_carries_each_line_and_its_normal(box):
     assert reading["lines"]["free"]["normal"] == {"learning": True, "days": 0}
     assert shown["running"] is True
     assert view(box.history, box.file, AT + box.clock + 120)["running"] is False
+
+
+def test_a_daily_figure_also_carries_a_bar_a_day(tmp_path):
+    class Today(Check):
+        id, title = "today", "Today"
+        metrics = {"gb": Metric("Received today", "GB", daily=True), "free": Metric("Free", "%")}
+
+        def read(self, ctx):
+            return [Reading({"gb": 1.5, "free": 50.0})]
+
+    box = Box(tmp_path, Today())
+    for _ in range(30):
+        box.tick()
+    shown = view(box.history, box.file, AT + box.clock)
+    (reading,) = shown["checks"][0]["readings"]
+    assert shown["checks"][0]["metrics"]["gb"]["daily"] is True
+    today = time.mktime(time.localtime(AT)[:3] + (0, 0, 0, 0, 0, -1))
+    assert reading["lines"]["gb"]["days"] == [[today, 1.5]]
+    assert reading["lines"]["gb"]["day"]  # a panel from before draws its line
+    assert "days" not in reading["lines"]["free"]
 
 
 # -- settings ------------------------------------------------------------------------------------

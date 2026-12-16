@@ -20,6 +20,8 @@ VISITORS = "myst*"
 LEAST_USUAL = 0.1
 #: This month's totals in GB, kept across restarts: what the kernel counts starts again at zero.
 MONTH = ("month_down_gb", "month_up_gb", "month_visitors_gb")
+#: Today's, kept the same way. The history keeps each day's last value, for a bar a day.
+DAY = ("day_down_gb", "day_up_gb", "day_visitors_gb")
 
 
 class Traffic(Check):
@@ -39,6 +41,9 @@ class Traffic(Check):
         "month_down_gb": Metric("Received this month", "GB", keep=False),
         "month_up_gb": Metric("Sent this month", "GB", keep=False),
         "month_visitors_gb": Metric("Passed on by Mysterium this month", "GB", keep=False),
+        "day_down_gb": Metric("Received today", "GB", daily=True),
+        "day_up_gb": Metric("Sent today", "GB", daily=True),
+        "day_visitors_gb": Metric("Passed on by Mysterium today", "GB", daily=True),
     }
     rules = (
         Rule(
@@ -57,7 +62,7 @@ class Traffic(Check):
 
     def __init__(self) -> None:
         self._before: tuple[float, str, dict[str, tuple[int, int]]] | None = None
-        self._month: dict[str, Any] | None = None
+        self._totals: dict[str, Any] | None = None
 
     def read(self, ctx: Context) -> Iterable[Reading]:
         if only_ipv6(ctx.root):
@@ -65,9 +70,9 @@ class Traffic(Check):
         route = default_route(ctx.root)
         if route is None:
             self._before = None
-            month = self._add((0, 0, 0))
-            del month["month_visitors_gb"]
-            return [Reading({"down_mbps": 0.0, "up_mbps": 0.0, **month})]
+            totals = self._add((0, 0, 0))
+            del totals["month_visitors_gb"], totals["day_visitors_gb"]
+            return [Reading({"down_mbps": 0.0, "up_mbps": 0.0, **totals})]
         visitors = [path.name for path in (ctx.root / "sys/class/net").glob(VISITORS)]
         counts = {
             name: count for name in (route.device, *visitors) if (count := counted(ctx.root, name))
@@ -96,7 +101,7 @@ class Traffic(Check):
         if visitors:
             values["visitors_mbps"] = passed * 8e-6 / seconds
         else:
-            del values["month_visitors_gb"]
+            del values["month_visitors_gb"], values["day_visitors_gb"]
         for metric, times in (("down_mbps", "down_x"), ("up_mbps", "up_x")):
             usual = ctx.usual(metric, "")
             if usual is not None:
@@ -104,21 +109,24 @@ class Traffic(Check):
         return [Reading(values)]
 
     def _add(self, moved: tuple[int, int, int]) -> dict[str, float]:
-        """Adds bytes (received, sent, passed on) to this month's totals and gives them in GB."""
-        month = time.strftime("%Y-%m", time.localtime(time.time()))
-        if self._month is None:
+        """Adds bytes (received, sent, passed on) to this month's and today's totals and gives
+        them in GB."""
+        now = time.localtime(time.time())
+        if self._totals is None:
             try:
-                kept = json.loads(state_path("traffic.json").read_text())
-                self._month = {"month": kept["month"], **{m: float(kept[m]) for m in MONTH}}
-            except (OSError, ValueError, TypeError, KeyError):
-                self._month = {"month": month}  # none yet, or unreadable: counted from now
-        if self._month["month"] != month:
-            self._month = {"month": month}
-        for metric, bytes_ in zip(MONTH, moved, strict=True):
-            self._month[metric] = self._month.get(metric, 0.0) + bytes_ / 1e9
+                self._totals = json.loads(state_path("traffic.json").read_text())
+                for metric in (*MONTH, *DAY):
+                    self._totals[metric] = float(self._totals.get(metric, 0.0))
+            except (OSError, ValueError, TypeError, AttributeError):
+                self._totals = {}  # none yet, or unreadable: counted from now
+        for period, metrics, form in (("month", MONTH, "%Y-%m"), ("day", DAY, "%Y-%m-%d")):
+            if self._totals.get(period) != (this := time.strftime(form, now)):
+                self._totals.update({period: this, **dict.fromkeys(metrics, 0.0)})
+            for metric, bytes_ in zip(metrics, moved, strict=True):
+                self._totals[metric] += bytes_ / 1e9
         if any(moved):
             try:
-                settings.save(state_path("traffic.json"), self._month)
+                settings.save(state_path("traffic.json"), self._totals)
             except OSError:
                 pass  # a full disk: counted until the next restart
-        return {m: round(self._month[m], 3) for m in MONTH}
+        return {m: round(self._totals[m], 3) for m in (*MONTH, *DAY)}
