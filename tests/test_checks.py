@@ -250,6 +250,30 @@ def test_a_service_that_keeps_crashing_counts_from_its_first_crash(monkeypatch):
     assert minutes(600, NRestarts="3") == (0, 0)
 
 
+def test_a_timer_job_missing_between_runs_does_not_accumulate_downtime(monkeypatch):
+    """systemctl show with a glob omits a finished oneshot, even between two failed runs."""
+    check = Services()
+    failed = unit("pronis-scheduler", Type="oneshot", ActiveState="failed", SubState="failed",
+                  TriggeredBy="pronis-scheduler.timer")
+    other = unit("pronis-gateway")
+
+    def read(now, shown):
+        monkeypatch.setattr(
+            services, "output", lambda argv: shown if argv[0] == "systemctl" else ""
+        )
+        return {r.subject: r.values["down_min"] for r in check.read(Context(now=now)) if r.subject}
+
+    assert read(0, failed)["pronis-scheduler"] == 0
+    assert read(60, failed)["pronis-scheduler"] == 1
+    assert read(90, other) == {"pronis-gateway": 0}
+    assert read(120, failed)["pronis-scheduler"] == 2  # a brief gap is still the same trouble
+    assert read(420, None) == {}  # no answer is not evidence of recovery
+    assert read(480, failed)["pronis-scheduler"] == 8
+    assert read(510, other) == read(810, other) == {"pronis-gateway": 0}
+    assert read(900, failed)["pronis-scheduler"] == 0
+    assert read(1500, failed)["pronis-scheduler"] == 10  # sustained failure still reaches critical
+
+
 def test_a_restart_of_the_runner_does_not_forget_how_long_a_service_is_down(monkeypatch):
     """A critical alert resolved itself and came back as a warning a minute later."""
     shown = {}
