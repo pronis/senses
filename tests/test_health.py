@@ -486,8 +486,14 @@ def test_a_total_of_the_day_is_its_highest_value_that_day_the_last_hour_included
         history.add_minute(local(16, 0), {"day_gb": (4.75, 4.8)})
         history.add_minute(local(16, 0, 30), {"day_gb": (0.6, 0.7)})  # an hour not summed yet
         history._db.execute("INSERT INTO hours VALUES ('day_gb', ?, 9, 2)", (local(1, 12),))
+        # A summed hour starting at midnight mixes that stale reading with the new day's traffic.
+        for day, hour, high in ((12, 23, 2.0), (13, 0, 5.0), (13, 5, 6.0)):
+            history._db.execute(
+                "INSERT INTO hours VALUES ('day_gb', ?, 0, ?)", (local(day, hour), high)
+            )
         assert history.days("day_gb", local(10, 0)) == [
-            (local(14, 0), 4.7), (local(15, 0), 4.8), (local(16, 0), 0.7)
+            (local(12, 0), 2.0), (local(13, 0), 6.0), (local(14, 0), 4.7),
+            (local(15, 0), 4.8), (local(16, 0), 0.7)
         ]  # fmt: skip
         assert history.days("other", local(10, 0)) == []
 

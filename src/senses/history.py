@@ -113,23 +113,27 @@ class History:
         """The highest value of each day since then, by the start of the day here: what a total
         that starts again each day came to. The hour still in minutes is included."""
         rows = self._db.execute(
-            """SELECT at, high FROM hours WHERE metric = ? AND at >= ?
-               UNION ALL SELECT at, high FROM minutes WHERE metric = ? AND at >= ?
+            """SELECT at, high, 1 AS summed FROM hours WHERE metric = ? AND at >= ?
+               UNION ALL SELECT at, high, 0 FROM minutes WHERE metric = ? AND at >= max(?,
+                 (SELECT coalesce(max(at) + 3600, 0) FROM hours WHERE metric = ?))
                ORDER BY at""",
-            (metric, since, metric, since),
+            (metric, since, metric, since, metric),
         )
         days: dict[float, float] = {}
         for row in rows:
-            day = _day(row["at"])
-            if row["at"] - 60 < day:
-                # The first minute (or summed hour) of a day can hold the last reading of the day
-                # before, taken just after midnight: it counts for that day, never for this one.
-                # shortcut: a summed first hour is lost to its own day, which matters only when
-                # the computer went off before one in the morning.
-                if (before := _day(row["at"] - 60)) in days:
+            at, day, before = row["at"], _day(row["at"]), _day(row["at"] - 60)
+            if row["summed"]:
+                # An hour that touches a midnight holds the last reading of the day before,
+                # taken just after it, beside the new day's own traffic: it counts for neither.
+                # shortcut: a day whose computer went off within its first hour gets no bar.
+                if before == _day(at + 3599):
+                    days[day] = max(days.get(day, row["high"]), row["high"])
+            elif before != day:
+                # The first minute can hold the last reading of the day before: it is that day's.
+                if before in days:
                     days[before] = max(days[before], row["high"])
-                continue
-            days[day] = max(days.get(day, row["high"]), row["high"])
+            else:
+                days[day] = max(days.get(day, row["high"]), row["high"])
         return sorted(days.items())
 
     def normal(self, metric: str, now: float) -> dict[str, Any]:
