@@ -50,7 +50,13 @@ class Services(Check):
             return []
         logged = self._errors()
         readings, down = [], 0
-        for unit in units(shown):
+        listed = units(shown)
+        # A finished timer job can drop out of systemctl's glob. It then never gets a
+        # healthy row to end the previous failure before the next run.
+        for name in self._trouble.keys() - {unit["Id"] for unit in listed}:
+            if ctx.now - self._trouble[name][1] >= SETTLED_S:
+                del self._trouble[name]
+        for unit in listed:
             name = unit["Id"]
             open_s = ctx.standing.get(f"{self.id}.down:{name.removesuffix('.service')}")
             minutes = self._down_for(name, unit, ctx.now, open_s)
