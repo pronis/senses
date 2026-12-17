@@ -32,6 +32,9 @@ class Metric:
     unit: str = ""
     #: Kept in the history, so it gets a 24-hour line and a normal range.
     keep: bool = True
+    #: A total that starts again each day (what was received today): the panel also draws a bar
+    #: a day, each the highest the figure reached that day. Needs `keep`.
+    daily: bool = False
 
 
 @dataclass(frozen=True)
@@ -171,7 +174,7 @@ def _judgeable(check: Check) -> None:
         words += [name, metric.label, metric.unit]
     numbers = [check.interval_s, check.timeout_s]
     flags = [check.on_by_default, check.learns, check.picks]
-    flags += [metric.keep for metric in check.metrics.values()]
+    flags += [flag for metric in check.metrics.values() for flag in (metric.keep, metric.daily)]
     flags += [rule.below for rule in check.rules]
     figures = set()
     for rule in check.rules:

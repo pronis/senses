@@ -393,6 +393,7 @@ def test_what_a_node_passes_on_for_others_is_not_this_computers_use(tmp_path):
         "down_mbps": pytest.approx(4), "up_mbps": pytest.approx(2),
         "visitors_mbps": pytest.approx(10),
         "month_down_gb": 0.03, "month_up_gb": 0.015, "month_visitors_gb": 0.075,
+        "day_down_gb": 0.03, "day_up_gb": 0.015, "day_visitors_gb": 0.075,
     }  # fmt: skip
 
 
@@ -446,10 +447,57 @@ def test_the_months_total_adds_up_survives_a_restart_and_starts_again_next_month
     assert values["month_visitors_gb"] == 0
 
 
+def test_the_days_total_starts_again_at_midnight_and_survives_a_restart(tmp_path, monkeypatch):
+    from senses.checks import traffic
+
+    connected(tmp_path)
+    gb, clock = 10**9, [time.mktime((2026, 12, 15, 23, 50, 0, 0, 0, -1))]
+    monkeypatch.setattr(traffic.time, "time", lambda: clock[0])
+    check = Traffic()
+    moved(tmp_path, "eth0", 0, 0)
+    only(check, Context(root=tmp_path, now=0))
+    moved(tmp_path, "eth0", 2 * gb, gb)
+    values = only(check, Context(root=tmp_path, now=60))
+    assert (values["day_down_gb"], values["day_up_gb"]) == (2, 1)
+    assert "day_visitors_gb" not in values
+
+    clock[0] += 1200  # the 16th
+    restarted = Traffic()
+    only(restarted, Context(root=tmp_path, now=70))
+    moved(tmp_path, "eth0", 3 * gb, gb)
+    values = only(restarted, Context(root=tmp_path, now=130))
+    assert (values["day_down_gb"], values["day_up_gb"]) == (1, 0)
+    assert (values["month_down_gb"], values["month_up_gb"]) == (3, 1)
+    clock[0] += 60
+    moved(tmp_path, "eth0", 4 * gb, gb)
+    values = only(restarted, Context(root=tmp_path, now=190))
+    assert values["day_down_gb"] == 2
+
+
+@pytest.mark.parametrize("kept", ['{"month_down_gb": NaN}', '{"day_up_gb": Infinity}', "[1]", "{"])
+def test_a_spoiled_saved_total_counts_from_now(tmp_path, kept):
+    from senses.checks.traffic import state_path
+
+    state_path("traffic.json").parent.mkdir(parents=True, exist_ok=True)
+    now = {"month": time.strftime("%Y-%m"), "day": time.strftime("%Y-%m-%d")}
+    state_path("traffic.json").write_text(kept.replace("{", "{" + json.dumps(now)[1:-1] + ", ", 1))
+    connected(tmp_path)
+    check = Traffic()
+    moved(tmp_path, "eth0", 0, 0)
+    only(check, Context(root=tmp_path, now=0))
+    moved(tmp_path, "eth0", 10**9, 10**9)
+    values = only(check, Context(root=tmp_path, now=60))
+    totals = ("month_down_gb", "month_up_gb", "day_down_gb", "day_up_gb")
+    assert [values[m] for m in totals] == [1] * 4
+
+
 def test_traffic_without_a_connection_or_after_another_cable(tmp_path):
     check = Traffic()
     offline = only(check, Context(root=tmp_path, now=1))
-    assert offline == {"down_mbps": 0, "up_mbps": 0, "month_down_gb": 0, "month_up_gb": 0}
+    assert offline == {
+        "down_mbps": 0, "up_mbps": 0, "month_down_gb": 0, "month_up_gb": 0, "day_down_gb": 0,
+        "day_up_gb": 0,
+    }  # fmt: skip
     connected(tmp_path)
     moved(tmp_path, "eth0", 9000, 9000)
     assert only(check, Context(root=tmp_path, now=2)) == {}
