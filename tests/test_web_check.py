@@ -1,0 +1,370 @@
+"""The Web door check: its figures, its alerts raised and cleared, and that nothing about a visitor
+survives into a figure. Inputs are shaped as Caddy's access log, `systemctl show`, oauth2-proxy's
+auth log and a real certificate (made with openssl) come."""
+
+import gzip
+import json
+import os
+import subprocess
+import time
+
+import pytest
+from test_network_checks import raised
+
+from senses.checks import Context, web
+from senses.checks.web import Web
+
+DOMAIN = "door.example.org"
+MINE = "198.51.100.4"
+FRIEND_IP, FRIEND_MAIL = "203.0.113.7", "friend@example.org"
+
+
+def caddy_line(why="country", ip=FRIEND_IP, status=403, ago=60.0):
+    """One line of Caddy's JSON access log (its documented fields), plus the door's `reason`."""
+    return json.dumps(
+        {
+            "level": "info", "ts": time.time() - ago, "logger": "http.log.access.log0",
+            "msg": "handled request",
+            "request": {
+                "remote_ip": ip, "remote_port": "41342", "client_ip": ip, "proto": "HTTP/2.0",
+                "method": "GET", "host": DOMAIN, "uri": "/chat",
+                "headers": {"User-Agent": ["curl/7.82.0"], "Accept": ["*/*"]},
+            },
+            "bytes_read": 0, "user_id": "", "duration": 0.000929675, "size": 0,
+            "status": status, "resp_headers": {"Server": ["Caddy"]}, "reason": why,
+        }
+    )  # fmt: skip
+
+
+AUTH_LOG = (
+    f"{FRIEND_IP} - 4b1d3e0a - {FRIEND_MAIL} [2026/12/19 09:14:03] [AuthSuccess] Authenticated "
+    f"via OAuth2: Session{{email:{FRIEND_MAIL} user:{FRIEND_MAIL} token:true}}\n"
+    f"{FRIEND_IP} - 7c2e9f - {FRIEND_MAIL} [2026/12/19 09:15:00] [AuthSuccess] Authenticated "
+    "via OAuth2: Session{}\n"
+    "203.0.113.9 - 51aa07 - - [2026/12/19 09:20:11] [AuthFailure] Invalid authentication via "
+    "OAuth2: unauthorized\n"
+    "2026/12/19 09:20:12 oauthproxy.go:900: some other line\n"
+)
+
+
+def certificate(path, days):
+    """A real certificate that ends in `days` days."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        ["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+         "-nodes", "-keyout", os.devnull, "-out", str(path), "-days", str(days),
+         "-subj", f"/CN={DOMAIN}"],
+        check=True, capture_output=True,
+    )  # fmt: skip
+    return path
+
+
+def systemctl(web_state="active", auth_state="active", environment=""):
+    return (
+        f"Id=pronis-web.service\nActiveState={web_state}\nEnvironment={environment}\n\n"
+        f"Id=pronis-web-auth.service\nActiveState={auth_state}\nEnvironment=\n"
+    )
+
+
+@pytest.fixture
+def door(home, monkeypatch):
+    """The site on, both units running, a certificate, a matching address, a log and a journal."""
+    (home / ".config/pronis").mkdir(parents=True)
+
+    class Door:
+        shown, journal = systemctl(), AUTH_LOG
+        mine, found = MINE, {MINE}
+
+        def on(self, on=True, **more):
+            text = json.dumps({"on": on, "domain": DOMAIN, "countries": ["BE"]} | more)
+            (home / ".config/pronis/web.json").write_text(text)
+
+        log = home / ".local/state/pronis/web/refused.log"
+
+        def lines(self, *lines):
+            self.log.parent.mkdir(parents=True, exist_ok=True)
+            self.log.write_text("".join(line + "\n" for line in lines))
+
+        def cert(self, days, base=None):
+            base = base or home / ".local/share"
+            return certificate(base / f"caddy/certificates/acme-v02/{DOMAIN}/{DOMAIN}.crt", days)
+
+        def read(self, check=None, **ctx):
+            check = check or Web()
+            check._address = lambda: self.mine
+            check._signins = lambda: web.sign_ins()
+            return only_values(check, Context(**ctx))
+
+    d = Door()
+
+    def fake(argv, timeout_s=8.0):
+        if argv[0] == "systemctl":
+            return d.shown
+        return d.journal if argv[0] == "journalctl" else None
+
+    monkeypatch.setattr(web, "output", fake)
+    monkeypatch.setattr(web, "addresses", lambda domain: d.found)
+    d.on()
+    d.cert(40)
+    d.lines(caddy_line("country"))
+    return d
+
+
+def only_values(check, ctx):
+    (reading,) = check.read(ctx)
+    return reading.values
+
+
+# -- a box without the site -----------------------------------------------------------------------
+
+
+def test_a_box_without_the_site_says_it_is_off_and_raises_nothing(door, home, monkeypatch):
+    asked = []
+    monkeypatch.setattr(web, "output", lambda argv, *_: asked.append(argv))
+    door.on(False)
+    assert door.read() == {"site_on": 0}
+    (home / ".config/pronis/web.json").unlink()
+    assert door.read() == {"site_on": 0}
+    assert asked == []  # not one command run for a site that is not there
+    assert raised(Web(), {"site_on": 0}, 7200) == {}
+
+
+# -- the figures ----------------------------------------------------------------------------------
+
+
+def test_every_figure_on_a_running_site(door):
+    door.lines(
+        caddy_line("country"), caddy_line("country"), caddy_line("blocklist"),
+        caddy_line("rate", status=429), caddy_line("rate", status=429, ago=900),
+        caddy_line("country", ago=2 * 3600),
+    )  # fmt: skip
+    values = door.read(usual=lambda *_: 2.0)
+    assert values["site_on"] == 1 and values["caddy_up"] and values["auth_up"]
+    assert values["down_min"] == 0
+    assert 39.9 < values["cert_days"] <= 40
+    assert values["dns_ok"] == 1
+    assert (values["refused_country_h"], values["refused_blocklist_h"]) == (2, 1)
+    assert values["refused_rate_h"] == 2 and values["refused_h"] == 5
+    assert values["refused_x"] == 2.5  # 5 against a usual 2
+    assert values["burst_429"] == 1  # the older 429 is outside the 10 minutes
+    assert (values["signins_day"], values["failed_day"]) == (2, 1)
+    assert set(values) <= set(Web.metrics)
+
+
+def test_refusals_are_not_compared_while_the_usual_is_unknown(door):
+    assert "refused_x" not in door.read()
+    assert "refused_x" not in door.read(usual=lambda *_: None)
+
+
+def test_the_addresses_the_domain_has_must_include_the_public_one(door):
+    door.found = {"192.0.2.55"}
+    assert door.read()["dns_ok"] == 0
+    door.found = {"192.0.2.55", MINE}  # a record with two addresses, one of them ours
+    assert door.read()["dns_ok"] == 1
+
+
+@pytest.mark.parametrize("which", ["mine", "found"])
+def test_an_address_that_cannot_be_learned_is_not_guessed(door, which):
+    setattr(door, which, None if which == "mine" else set())
+    assert "dns_ok" not in door.read()
+
+
+# -- the certificate ------------------------------------------------------------------------------
+
+
+def test_the_certificate_is_found_where_caddy_was_told_to_keep_it(door, home):
+    elsewhere = home / "caddy-data"
+    door.cert(5, base=elsewhere)
+    unit = systemctl(environment=f"LANG=C XDG_DATA_HOME={elsewhere}")
+    door.shown = unit
+    assert 4.9 < door.read()["cert_days"] <= 5
+
+
+def test_a_renewed_certificate_beside_an_old_one_counts_by_the_newest(door, home):
+    certificate(home / f".local/share/caddy/certificates/other-ca/{DOMAIN}/{DOMAIN}.crt", 2)
+    assert door.read()["cert_days"] > 39
+
+
+def test_expiry_is_read_from_both_kinds_of_date(tmp_path):
+    soon = web.days_left(certificate(tmp_path / "a.crt", 20))  # a two-digit year
+    far = web.days_left(certificate(tmp_path / "b.crt", 365 * 40))  # past 2049: four digits
+    assert 19.9 < soon <= 20
+    assert 365 * 40 - 0.1 < far <= 365 * 40
+
+
+def test_a_file_that_is_no_certificate_gives_no_days(tmp_path, door):
+    cut = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"
+    (tmp_path / "bad.crt").write_text(cut)
+    (tmp_path / "text.crt").write_text("not a certificate")
+    assert web.days_left(tmp_path / "bad.crt") is None
+    assert web.days_left(tmp_path / "text.crt") is None
+    assert web.days_left(tmp_path / "missing.crt") is None
+    (door.cert(1).parent / f"{DOMAIN}.crt").write_text((tmp_path / "bad.crt").read_text())
+    assert "cert_days" not in door.read()
+
+
+# -- the services ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "shown",
+    [systemctl(web_state="inactive"), systemctl(auth_state="failed"),
+     "Id=pronis-web-auth.service\nActiveState=active\nEnvironment=\n"],  # Caddy's unit not there
+)  # fmt: skip
+def test_a_stopped_unit_counts_the_minutes_it_has_been_down(door, shown):
+    door.shown = shown
+    check = Web()
+    assert door.read(check, now=1000.0)["down_min"] == 0
+    assert door.read(check, now=1000.0 + 120)["down_min"] == 2
+    door.shown = systemctl()
+    assert door.read(check, now=1000.0 + 180)["down_min"] == 0
+
+
+def test_a_restarted_runner_goes_on_counting_from_the_alert_it_left_open(door):
+    door.shown = systemctl(web_state="inactive")
+    standing = {"web.down": 300.0}  # the alert opened after one minute and has stood 5 more
+    values = door.read(now=5000.0, standing=standing)
+    assert values["down_min"] == pytest.approx(6.0)
+
+
+def test_site_down_is_warned_after_a_minute_and_critical_after_ten():
+    check = Web()
+    down = lambda minutes: {"site_on": 1, "down_min": minutes}  # noqa: E731
+    assert raised(check, down(0.5), 7200) == {}
+    assert raised(check, down(1), 60) == {"down_min": 1}
+    assert raised(check, down(10), 60) == {"down_min": 2}
+    assert raised(check, down(0), 7200) == {}  # up again: cleared
+
+
+# -- the other alerts -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("days", "level"), [(30, None), (14.5, None), (13, 1), (3.5, 1), (2, 2)]
+)  # fmt: skip
+def test_certificate_lines_are_14_and_3_days(days, level):
+    got = raised(Web(), {"cert_days": days}, 0)
+    assert got == ({"cert_days": level} if level else {})
+
+
+def test_a_certificate_alert_clears_after_a_renewal():
+    check = Web()
+    assert raised(check, {"cert_days": 2}, 60) == {"cert_days": 2}
+    assert raised(check, {"cert_days": 89}, 60) == {}
+
+
+def test_a_wrong_address_is_critical_only_after_ten_minutes():
+    check = Web()
+    assert raised(check, {"dns_ok": 0}, 540) == {}
+    assert raised(check, {"dns_ok": 0}, 600) == {"dns_ok": 2}
+    assert raised(check, {"dns_ok": 1}, 6000) == {}
+
+
+def test_ten_times_the_usual_refusals_warns_but_not_before_ten_minutes_or_without_a_crowd():
+    check = Web()
+    crowd = {"refused_x": 12, "refused_h": 60}
+    assert raised(check, crowd, 540) == {}
+    assert raised(check, crowd, 600) == {"refused_x": 1}
+    assert raised(check, {"refused_x": 12, "refused_h": 12}, 6000) == {}  # ten times nothing
+    assert raised(check, {"refused_x": 9, "refused_h": 90}, 6000) == {}
+    assert raised(check, {"refused_x": 1, "refused_h": 90}, 6000) == {}  # and it clears
+
+
+def test_a_burst_of_429s_from_one_address_warns_at_a_hundred_by_default():
+    check = Web()
+    assert raised(check, {"burst_429": 99}, 0) == {}
+    assert raised(check, {"burst_429": 100}, 0) == {"burst_429": 1}
+    assert raised(check, {"burst_429": 3}, 0) == {}
+
+
+def test_the_busiest_address_is_counted_not_the_total(door):
+    door.lines(*[caddy_line("rate", status=429, ip=f"203.0.113.{n}") for n in range(1, 120)])
+    assert door.read()["burst_429"] == 1
+    door.lines(*[caddy_line("rate", status=429, ip=FRIEND_IP) for _ in range(130)])
+    assert door.read()["burst_429"] == 130
+
+
+def test_every_limit_can_be_moved_in_watching():
+    for rule in Web.rules:
+        assert rule.warn is not None or rule.critical is not None
+    assert {rule.alert for rule in Web.rules} == {"down", "cert", "dns", "refused", "burst"}
+
+
+# -- the log: missing, garbled, rolled ------------------------------------------------------------
+
+
+def test_a_missing_log_gives_no_refusal_figures_but_the_rest(door):
+    door.log.unlink()
+    values = door.read()
+    assert not {key for key in values if key.startswith(("refused", "burst"))}
+    assert values["cert_days"] and values["dns_ok"] == 1
+
+
+def test_an_empty_log_is_zero_and_one_of_garbage_is_not_available(door):
+    door.log.write_text("")
+    assert door.read()["refused_h"] == 0
+    door.log.write_text("\x00\x00garbage\n{not json\n[1, 2]\n")
+    assert "refused_h" not in door.read()
+
+
+def test_a_line_cut_off_halfway_costs_only_itself(door):
+    whole = caddy_line("blocklist")
+    door.lines(caddy_line("country"), whole[: len(whole) // 2], caddy_line("country"))
+    assert door.read()["refused_h"] == 2
+
+
+def test_an_unknown_reason_or_a_line_without_one_is_not_counted(door):
+    odd = json.loads(caddy_line())
+    del odd["reason"]
+    door.lines(caddy_line("country"), json.dumps(odd), caddy_line("surprise"))
+    assert door.read()["refused_h"] == 1
+
+
+def test_a_rolled_log_still_counts_what_it_holds_and_an_old_one_does_not(door):
+    stamp = "2026-12-19T10-00-00.000"
+    door.log.parent.mkdir(parents=True, exist_ok=True)
+    (door.log.parent / f"refused-{stamp}.log").write_text(caddy_line("rate") + "\n")
+    with gzip.open(door.log.parent / f"refused-{stamp}.log.gz", "wt") as packed:
+        packed.write(caddy_line("blocklist") + "\n")
+    old = door.log.parent / "refused-2026-12-01T10-00-00.000.log"
+    old.write_text(caddy_line("country", ago=10) + "\n")
+    long_ago = time.time() - 3 * 86400
+    os.utime(old, (long_ago, long_ago))
+    values = door.read()
+    assert (values["refused_rate_h"], values["refused_blocklist_h"]) == (1, 1)
+    assert values["refused_country_h"] == 1  # only the live file's own line
+
+
+def test_a_log_cut_short_between_two_reads_is_read_as_it_is_then(door):
+    door.lines(*[caddy_line("country") for _ in range(50)])
+    check = Web()
+    assert door.read(check)["refused_h"] == 50
+    door.lines(caddy_line("country"))  # Caddy rolled and started again
+    assert door.read(check)["refused_h"] == 1
+
+
+# -- sign-ins and the journal ---------------------------------------------------------------------
+
+
+def test_a_journal_that_cannot_be_read_gives_no_sign_in_figures(door):
+    door.journal = None
+    values = door.read()
+    assert "signins_day" not in values and "failed_day" not in values
+
+
+# -- privacy --------------------------------------------------------------------------------------
+
+
+def test_no_address_or_email_is_in_any_figure_alert_text_or_history(door):
+    door.lines(*[caddy_line("rate", status=429, ip=FRIEND_IP) for _ in range(150)])
+    values = door.read(usual=lambda *_: 1.0)
+    assert values["burst_429"] == 150  # the population is real: the busiest address was seen
+    assert values["signins_day"] == 2
+    assert all(isinstance(number, (int, float)) for number in values.values())
+    check = Web()
+    texts = [repr(values), repr(sorted(values)), check.about, check.title]
+    for rule in check.rules:
+        texts += [rule.title, rule.text.format(**values)]
+    for text in texts:
+        assert FRIEND_IP not in text and "203.0.113" not in text
+        assert "friend" not in text and "example.org" not in text.replace(DOMAIN, "")
