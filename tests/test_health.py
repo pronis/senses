@@ -1,5 +1,6 @@
 """The runner and its alerts: raise, hold, clear, remind, survive a restart; then the door."""
 
+import itertools
 import json
 import threading
 import time
@@ -523,6 +524,9 @@ def test_normal_is_this_hour_of_this_kind_of_day_once_a_day_is_in(tmp_path):
         history._db.execute("INSERT INTO hours VALUES ('net', ?, 50, 0)", (local(2, 9),))
         # One hour, then the box off for a week: a week's time behind it, not a day's data.
         assert history.normal("net", local(9, 9) + 1800)["learning"] is True
+        history._db.execute("INSERT INTO hours VALUES ('net', ?, 50, 0)", (local(9, 9),))
+        assert history.normal("net", local(9, 10) + 1800)["learning"] is True
+        history._db.execute("DELETE FROM hours WHERE at = ?", (local(9, 9),))
         for hour in range(1, 24):
             history._db.execute(
                 "INSERT INTO hours VALUES ('net', ?, 50, 0)", (local(2, 9) + hour * 3600,)
@@ -531,10 +535,11 @@ def test_normal_is_this_hour_of_this_kind_of_day_once_a_day_is_in(tmp_path):
         assert history.normal("net", local(3, 10) + 1800)["median"] == 50
         history._db.execute("DELETE FROM hours")
         # One Monday: its hours are known the next day, and a Saturday's until weekends are in.
-        fill([2])
+        fill([2])  # 23 hours: one more the evening before makes a day's worth
+        history._db.execute("INSERT INTO hours VALUES ('net', ?, 1, 0)", (local(1, 22) + 1800,))
         assert history.normal("net", local(3, 9))["median"] == 102
         assert history.normal("net", local(7, 9))["median"] == 102
-        assert history.normal("net", local(3, 15)) == {"learning": True, "days": 1}  # never seen
+        assert history.normal("net", local(3, 15)) == {"learning": True, "days": 2}  # never seen
         fill([1, *range(3, 21)])
         weekday = history.normal("net", local(23, 9))
         assert (weekday["learning"], weekday["days"]) == (False, 20)
@@ -655,9 +660,9 @@ def test_a_usual_set_by_hand_is_used_and_never_learned_over(tmp_path):
     # Learned hours never move it: the history says 40 is usual (the runner asks it at the
     # real time), the line still reads 5.
     with closing(History(box.path)) as history:
-        for day in range(1, 4):
+        for day, hour in itertools.product(range(1, 4), range(8)):  # a day's worth of hours
             history._db.execute("INSERT INTO hours VALUES ('rate.mbps', ?, 40, 0)",
-                                (time.time() - day * DAY_S,))  # fmt: skip
+                                (time.time() - day * DAY_S - hour * 3600,))  # fmt: skip
         history._db.commit()
     box.tick(60)
     assert box.view()["checks"][0]["readings"][0]["values"]["mbps_usual"] == 5

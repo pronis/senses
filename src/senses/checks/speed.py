@@ -36,8 +36,8 @@ SECONDS = 8.0
 HOUR = 5
 #: A slow result is measured once more after this long, and tells only if it is slow again.
 AGAIN_S = 3600.0
-#: Usual is the middle of the last two weeks' results, from this many on. Until there are
-#: that many, a day has up to MOST_TESTS tests, so it is known on the second day.
+#: Usual is the middle of the last two weeks' results, from this many on and once they reach
+#: back a full day. Until there are that many, a day has up to MOST_TESTS tests.
 LEAST_RESULTS = 5
 #: A result is kept within this long of its test's start, and tests are an hour apart.
 SAME_TEST_S = 1200.0
@@ -55,7 +55,7 @@ class Speed(Check):
     about = (
         f"A download and an upload of at most {DOWN_BYTES // 10**6} and {UP_BYTES // 10**6} MB "
         f"once a day, and up to {MOST_TESTS} times a day until {LEAST_RESULTS} results are in, "
-        "from Cloudflare's speed test. Nothing is compared with the usual until those results "
+        "from Cloudflare's speed test. Nothing is compared with the usual until the results kept "
         "reach back a full day. A slow result is measured once more an hour later."
     )
     interval_s = 600.0

@@ -139,9 +139,9 @@ class History:
     def normal(self, metric: str, now: float) -> dict[str, Any]:
         """The usual value for this hour, worked out again from the last weeks at every call: of
         this kind of day (a weekday or the weekend) once three are in, of any day until then.
-        Until a full day has passed after the first whole hour recorded and the hours recorded
-        span a day, or for an hour not yet seen on any day, how many days are in while it is
-        still learning."""
+        Until a full day has passed after the first whole hour recorded and a day's worth of
+        hours (24) is recorded, or for an hour not yet seen on any day, how many days are in
+        while it is still learning."""
         rows = self._db.execute(
             "SELECT at, mean FROM hours WHERE metric = ? AND at >= ? ORDER BY at",
             (metric, now - NORMAL_WEEKS * 7 * DAY_S),
@@ -154,12 +154,8 @@ class History:
             alike = [row["mean"] for row in rows if _slot(row["at"])[1] == here[1]]
         # The first hour may be partial: a full day is counted from the first whole one.
         # A box off for days after its first hour has a day's time behind it, not a day's data:
-        # the hours recorded must also reach from one end of a day to the other.
-        early = (
-            not rows
-            or rows[0]["at"] + 3600 + DAY_S > now
-            or rows[-1]["at"] - rows[0]["at"] < DAY_S - 3600
-        )
+        # a day's worth of hours must also be recorded.
+        early = len(rows) < 24 or rows[0]["at"] + 3600 + DAY_S > now
         if early or days < LEARNING_DAYS or not alike:
             return {"learning": True, "days": days}
         middle = statistics.median(alike)
