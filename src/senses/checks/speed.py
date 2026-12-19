@@ -25,6 +25,7 @@ from senses.checks.wire import (
     place_of,
     usual_place,
 )  # fmt: skip
+from senses.history import DAY_S
 from senses.state import state_path
 
 SERVER = "https://speed.cloudflare.com"
@@ -53,8 +54,9 @@ class Speed(Check):
     title = "Internet speed"
     about = (
         f"A download and an upload of at most {DOWN_BYTES // 10**6} and {UP_BYTES // 10**6} MB "
-        f"once a day, and up to {MOST_TESTS} times a day until {LEAST_RESULTS} results tell what "
-        "is usual, from Cloudflare's speed test. A slow result is measured once more an hour later."
+        f"once a day, and up to {MOST_TESTS} times a day until {LEAST_RESULTS} results are in, "
+        "from Cloudflare's speed test. Nothing is compared with the usual until those results "
+        "reach back a full day. A slow result is measured once more an hour later."
     )
     interval_s = 600.0
     timeout_s = 60.0
@@ -157,7 +159,11 @@ class Speed(Check):
         in a row, in the same direction, make a slow line."""
         self._last, self._again = dict(result), False
         for metric, times in WAYS:
-            if metric not in result or len(before[metric]) < LEAST_RESULTS:
+            kept = before[metric]
+            # Nothing is said about what is usual before a full day of results.
+            if metric not in result or len(kept) < LEAST_RESULTS:
+                continue
+            if kept[-1][0] - kept[0][0] < DAY_S:
                 continue
             usual = statistics.median(value for _, value in before[metric])
             better = max(result[metric], before[metric][-1][1])

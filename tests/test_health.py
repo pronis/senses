@@ -510,16 +510,23 @@ def test_normal_is_this_hour_of_this_kind_of_day_once_a_day_is_in(tmp_path):
         def fill(days):
             for day in days:
                 weekend = time.localtime(local(day, 9)).tm_wday >= 5
-                for hour, value in ((9, 10 if weekend else 100 + day), (3, 1)):
+                # Every hour but 15, which is never seen.
+                hours = {hour: 1 for hour in range(24) if hour != 15}
+                for hour, value in {**hours, 9: 10 if weekend else 100 + day}.items():
                     history._db.execute(
                         "INSERT INTO hours VALUES ('net', ?, ?, ?)", (local(day, hour), value, 0)
                     )
 
         assert history.normal("net", local(16, 9)) == {"learning": True, "days": 0}
         # Nothing is said about what is usual until a full day has passed after the first whole
-        # hour: the first one may be partial (Pronis started at 9:30 on the 2nd).
+        # hour: the first one may be partial (the box started at 9:30 on the 2nd).
         history._db.execute("INSERT INTO hours VALUES ('net', ?, 50, 0)", (local(2, 9),))
-        history._db.execute("INSERT INTO hours VALUES ('net', ?, 50, 0)", (local(2, 10),))
+        # One hour, then the box off for a week: a week's time behind it, not a day's data.
+        assert history.normal("net", local(9, 9) + 1800)["learning"] is True
+        for hour in range(1, 24):
+            history._db.execute(
+                "INSERT INTO hours VALUES ('net', ?, 50, 0)", (local(2, 9) + hour * 3600,)
+            )
         assert history.normal("net", local(3, 9) + 1800)["learning"] is True
         assert history.normal("net", local(3, 10) + 1800)["median"] == 50
         history._db.execute("DELETE FROM hours")

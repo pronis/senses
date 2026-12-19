@@ -818,6 +818,11 @@ def test_the_first_results_have_no_usual_and_are_not_judged_later_either(monkeyp
     assert (line.tests, line.told) == (1, [])
 
 
+def test_five_results_within_a_day_are_no_usual_yet(monkeypatch):
+    within = [(hour * 3600, 50.0) for hour in range(5)]
+    assert Line(monkeypatch, [SLOW, SLOW], within).run(2).told == []
+
+
 def test_going_offline_does_not_end_the_alert_about_a_slow_line(tmp_path, monkeypatch):
     line = Line(monkeypatch, [SLOW, SLOW], BEFORE).run(2)
     monkeypatch.setattr(speed, "usual_place", lambda *_: None)
