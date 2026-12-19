@@ -20,7 +20,7 @@ from typing import Any
 
 from senses import settings
 from senses.checks import CRITICAL, WARN, Check, Context, Reading, Rule, own, said
-from senses.history import DAY_S, History, metric_name
+from senses.history import DAY_S, LEAST_SPREAD, History, metric_name
 
 #: How often the panel's copy is written when no alert changed.
 SAVE_S = 15.0
@@ -299,6 +299,9 @@ class Runner:
         path = self._history.path
 
         def usual(metric: str, subject: str) -> float | None:
+            mine = settings.usual(settings.of(self._settings, check), metric)
+            if mine is not None:
+                return mine  # set by hand: learning never moves it
             try:
                 with closing(History(path)) as history:
                     return history.normal(metric_name(check, metric, subject), time.time()).get(
@@ -515,6 +518,8 @@ class Runner:
                 {
                     "metric": rule.metric, "title": rule.title, "below": rule.below,
                     "hold_s": rule.hold_s, "person_sets": rule.person_sets, "usual": rule.usual,
+                    "usual_of": rule.usual_of,
+                    "usual_set": settings.usual(entry, rule.usual_of) if rule.usual_of else None,
                     "also": list(rule.also) if rule.also else None,
                     "warn": lines[WARN], "critical": lines[CRITICAL],
                     "default": {"warn": rule.warn, "critical": rule.critical},
@@ -546,9 +551,7 @@ def _sound(check: Check, answer: Iterable[Reading]) -> list[Reading]:
 
 def _words(watch: Watch, subject: str, fired: list[tuple[int, Rule]]) -> str:
     """Each rule's own sentence with the numbers as they are now, worst first."""
-    values = next(
-        ({**r.facts, **r.values} for r in watch.readings if r.subject == subject), {}
-    )
+    values = next(({**r.facts, **r.values} for r in watch.readings if r.subject == subject), {})
     said = []
     for _, rule in fired:
         try:
@@ -578,14 +581,21 @@ def view(history: History, settings_file: Path, at: float | None = None) -> dict
         problem = str(exc)
     for check in checks:
         check.pop("own", None)  # the runner's: a command can hold what the panel has no need of
+        mine = {r["usual_of"]: r["usual_set"] for r in check["rules"] if r.get("usual_set")}
         for reading in check["readings"]:
             reading["lines"] = {}
             for metric in reading["values"]:
                 if check["metrics"][metric]["keep"]:
                     name = metric_name(check["id"], metric, reading["subject"])
+                    normal = history.normal(name, at)
+                    if metric in mine:  # the band shows what the person set, as the line uses it
+                        normal = {
+                            "learning": False, "days": normal["days"], "median": mine[metric],
+                            "spread": LEAST_SPREAD * mine[metric], "set": True,
+                        }  # fmt: skip
                     reading["lines"][metric] = {
                         "day": _thin(history.series(name, at - DAY_S)),
-                        "normal": history.normal(name, at),
+                        "normal": normal,
                     }
                     if check["metrics"][metric].get("daily"):
                         days = history.days(name, at - DAYS_SHOWN * DAY_S)
@@ -629,6 +639,8 @@ def _as_set(checks: list[dict[str, Any]], data: Mapping[str, Any]) -> None:
                 rule[level] = settings.line(
                     entry, rule["metric"], level, default, rule.get("person_sets", False)
                 )
+            if rule.get("usual_of"):
+                rule["usual_set"] = settings.usual(entry, rule["usual_of"])
 
 
 def _thin(series: list[tuple[float, float]]) -> list[tuple[int, float]]:

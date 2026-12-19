@@ -105,13 +105,14 @@ class Traffic(Check):
             "It has sent {up_mbps:.0f} Mbit/s for half an hour, {up_x:.0f} times what is usual at "
             "this time",
             warn=2, margin=0.5, hold_s=1800, also=("up_mbps", 3), alert="up", usual="up_usual_mbps",
+            usual_of="up_mbps",
         ),
         Rule(
             "down_x", "This computer is receiving far more than usual",
             "It has received {down_mbps:.0f} Mbit/s for half an hour, {down_x:.0f} times what is "
             "usual at this time",
             warn=2, margin=0.5, hold_s=1800, also=("down_mbps", 20), alert="down",
-            usual="down_usual_mbps",
+            usual="down_usual_mbps", usual_of="down_mbps",
         ),
         Rule(
             "day_line_gb", "This connection carried more than your daily share",

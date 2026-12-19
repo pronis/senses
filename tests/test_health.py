@@ -94,11 +94,14 @@ def test_an_alert_opens_worsens_and_resolves_without_flapping(box, space):
     assert box.states() == {"space": "ok"}
 
 
-@pytest.mark.parametrize(("raised", "shown"), [
-    (RuntimeError("not measured while offline"), "not measured while offline"),
-    (ValueError(), "ValueError"),
-    (KeyError("eth0"), "KeyError: 'eth0'"),
-])
+@pytest.mark.parametrize(
+    ("raised", "shown"),
+    [
+        (RuntimeError("not measured while offline"), "not measured while offline"),
+        (ValueError(), "ValueError"),
+        (KeyError("eth0"), "KeyError: 'eth0'"),
+    ],
+)
 def test_a_sentence_a_check_raises_is_shown_as_it_is(box, space, raised, shown):
     space.now = raised
     box.tick()
@@ -558,7 +561,6 @@ def test_a_daily_figure_also_carries_a_bar_a_day(tmp_path):
     assert "days" not in reading["lines"]["free"]
 
 
-
 class Allowance(Check):
     """A data allowance: no line anyone could ship, so it is off until the person sets one."""
 
@@ -600,6 +602,62 @@ def test_a_line_the_person_sets_is_off_until_set_and_alerts_once_it_is(tmp_path)
     assert box.open() == []
     # A zero saved by a build before the refusal reads as no limit.
     assert settings.line({"limits": {"gb": {"warn": 0}}}, "gb", "warn", None, True) is None
+
+
+class Rate(Check):
+    """A rate against what is usual for it, which the person may set by hand."""
+
+    id, title, learns = "rate", "Rate", True
+    metrics = {
+        "mbps": Metric("Receiving", "Mbit/s"),
+        "x": Metric("Receiving", "× usual", keep=False),
+        "mbps_usual": Metric("Receiving, usual", "Mbit/s", keep=False),
+    }
+    rules = (Rule("x", "More than usual", "{x:.0f} times", warn=2, usual="mbps_usual",
+                  usual_of="mbps"),)  # fmt: skip
+
+    def read(self, ctx):
+        values = {"mbps": 40.0}
+        if (usual := ctx.usual("mbps", "")) is not None:
+            values.update(x=40.0 / usual, mbps_usual=usual)
+        return [Reading(values)]
+
+
+def test_a_usual_set_by_hand_is_used_and_never_learned_over(tmp_path):
+    box = Box(tmp_path, Rate())
+    box.tick()
+    assert box.open() == []  # nothing learned yet: no usual, no line
+    docs = box.view()["checks"]
+    assert docs[0]["rules"][0]["usual_set"] is None
+
+    settings.change(box.file, docs, {"check": "rate", "usual": {"mbps": 5}})
+    shown = box.view()["checks"][0]
+    assert shown["rules"][0]["usual_set"] == 5  # in the answer, before the runner's next turn
+    box.tick(60)
+    shown = box.view()["checks"][0]
+    assert shown["readings"][0]["values"]["x"] == 8
+    assert shown["readings"][0]["lines"]["mbps"]["normal"]["median"] == 5  # the band, too
+    assert box.open() == ["rate"]
+    # Learned hours never move it: the history says 40 is usual (the runner asks it at the
+    # real time), the line still reads 5.
+    with closing(History(box.path)) as history:
+        for day in range(1, 4):
+            history._db.execute("INSERT INTO hours VALUES ('rate.mbps', ?, 40, 0)",
+                                (time.time() - day * DAY_S,))  # fmt: skip
+        history._db.commit()
+    box.tick(60)
+    assert box.view()["checks"][0]["readings"][0]["values"]["mbps_usual"] == 5
+
+    for wrong in ({"mbps": 0}, {"mbps": -1}, {"mbps": "5"}, {"x": 5}, [5]):
+        with pytest.raises(settings.InvalidChange):
+            settings.change(box.file, docs, {"check": "rate", "usual": wrong})
+    settings.change(box.file, docs, {"check": "rate", "usual": {"mbps": None}})  # learned again
+    box.tick(60)
+    shown = box.view()["checks"][0]
+    assert shown["rules"][0]["usual_set"] is None
+    assert shown["readings"][0]["values"]["mbps_usual"] == 40
+    assert "usual" not in json.loads(box.file.read_text())["checks"]["rate"]
+
 
 # -- settings ------------------------------------------------------------------------------------
 
