@@ -11,6 +11,8 @@ def home(tmp_path_factory, monkeypatch):
     """A home of its own, so no test writes into the state of the computer it runs on."""
     home = tmp_path_factory.mktemp("home")
     monkeypatch.setenv("HOME", str(home))
+    # Context is never asked for the model boxes of the computer running the tests.
+    monkeypatch.setattr("senses.checks.traffic.installed_on_boxes", lambda: None)
     return home
 
 

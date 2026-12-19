@@ -45,6 +45,9 @@ class Rule:
     the number is back past the line by `margin`, so a reading hovering at a line neither
     flaps nor restarts the wait. `also` is a second number that must be on the bad side of its
     own line too, in the same direction; a line the person moved to alert sooner does without it.
+    `person_sets` is a warning no default fits (a data allowance): it is off until the person sets
+    it. `usual` names the figure that holds what is usual for a ratio's metric, so the panel can
+    say what the line comes to in the figure's own unit.
     """
 
     metric: str
@@ -60,6 +63,8 @@ class Rule:
     alert: str = ""
     #: The least time between two notices about the same alert.
     remind_s: float = 6 * 3600.0
+    person_sets: bool = False
+    usual: str = ""
 
 
 @dataclass(frozen=True)
@@ -175,13 +180,15 @@ def _judgeable(check: Check) -> None:
     numbers = [check.interval_s, check.timeout_s]
     flags = [check.on_by_default, check.learns, check.picks]
     flags += [flag for metric in check.metrics.values() for flag in (metric.keep, metric.daily)]
-    flags += [rule.below for rule in check.rules]
+    flags += [flag for rule in check.rules for flag in (rule.below, rule.person_sets)]
     figures = set()
     for rule in check.rules:
-        words += [rule.metric, rule.title, rule.text, rule.alert]
+        words += [rule.metric, rule.title, rule.text, rule.alert, rule.usual]
         numbers += [rule.margin, rule.hold_s, rule.remind_s]
         numbers += [line for line in (rule.warn, rule.critical) if line is not None]
         figures.add(rule.metric)
+        if rule.usual:
+            figures.add(rule.usual)
         if rule.also:
             metric, line = rule.also
             figures.add(metric)

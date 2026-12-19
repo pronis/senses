@@ -353,7 +353,7 @@ class Runner:
     @staticmethod
     def _lines(entry: Mapping[str, Any], rule: Rule) -> dict[int, float | None]:
         return {
-            WARN: settings.line(entry, rule.metric, "warn", rule.warn),
+            WARN: settings.line(entry, rule.metric, "warn", rule.warn, rule.person_sets),
             CRITICAL: settings.line(entry, rule.metric, "critical", rule.critical),
         }
 
@@ -514,7 +514,8 @@ class Runner:
             "rules": [
                 {
                     "metric": rule.metric, "title": rule.title, "below": rule.below,
-                    "hold_s": rule.hold_s,
+                    "hold_s": rule.hold_s, "person_sets": rule.person_sets, "usual": rule.usual,
+                    "also": list(rule.also) if rule.also else None,
                     "warn": lines[WARN], "critical": lines[CRITICAL],
                     "default": {"warn": rule.warn, "critical": rule.critical},
                 }
@@ -625,7 +626,9 @@ def _as_set(checks: list[dict[str, Any]], data: Mapping[str, Any]) -> None:
                 reading["values"]["on"] = float(on)
         for rule in check["rules"]:
             for level, default in rule["default"].items():
-                rule[level] = settings.line(entry, rule["metric"], level, default)
+                rule[level] = settings.line(
+                    entry, rule["metric"], level, default, rule.get("person_sets", False)
+                )
 
 
 def _thin(series: list[tuple[float, float]]) -> list[tuple[int, float]]:

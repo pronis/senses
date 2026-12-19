@@ -84,13 +84,23 @@ def picked(data: Mapping[str, Any], check: str, subject: str, default: bool) -> 
     return on if isinstance(on, bool) else default
 
 
-def line(entry: Mapping[str, Any], metric: str, level: str, default: float | None) -> float | None:
-    """A limit as this computer set it, else the check's own. Only a line the check has can be
-    moved, and a value that is not a number leaves it where it was."""
+def line(
+    entry: Mapping[str, Any],
+    metric: str,
+    level: str,
+    default: float | None,
+    person_sets: bool = False,
+) -> float | None:
+    """A limit as this computer set it, else the check's own. Only a line the check has, or a
+    warning the person sets, can be moved, and a value that is not a number leaves it where it
+    was."""
     limits = entry.get("limits")
     mine = limits.get(metric) if isinstance(limits, dict) else None
     value = mine.get(level) if isinstance(mine, dict) else None
-    return default if default is None or not _number(value) else value
+    movable = default is not None or (person_sets and level == "warn")
+    if default is None and _number(value) and value <= 0:
+        return None  # a person's limit of zero, saved before it was refused, alerts all day
+    return value if movable and _number(value) else default
 
 
 def as_left(docs: list[dict[str, Any]]) -> dict[str, Any]:
@@ -166,10 +176,15 @@ def _limits(doc: Mapping[str, Any], before: Any, asked: Any) -> dict[str, Any]:
             out.pop(metric, None)
             continue
         has = {level for level in ("warn", "critical") if rule["default"][level] is not None}
+        if rule.get("person_sets"):
+            has.add("warn")
         if not isinstance(lines, dict) or not lines or set(lines) - has:
             raise InvalidChange(f"{metric} takes {' and '.join(sorted(has))}")
         if not all(_number(value) and value >= 0 for value in lines.values()):
             raise InvalidChange("a limit is a number, zero or more")
+        # A line the person sets is off until set: zero would alert all day, not switch it off.
+        if rule.get("person_sets") and not all(value > 0 for value in lines.values()):
+            raise InvalidChange("a limit is more than zero; empty the field to switch it off")
         mine = {**(out.get(metric) if isinstance(out.get(metric), dict) else {}), **lines}
         both = [mine.get(level, rule["default"][level]) for level in ("warn", "critical")]
         if None not in both and (both[0] < both[1] if rule["below"] else both[0] > both[1]):

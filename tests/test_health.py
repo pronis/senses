@@ -554,6 +554,49 @@ def test_a_daily_figure_also_carries_a_bar_a_day(tmp_path):
     assert "days" not in reading["lines"]["free"]
 
 
+
+class Allowance(Check):
+    """A data allowance: no line anyone could ship, so it is off until the person sets one."""
+
+    id, title = "allowance", "Allowance"
+    metrics = {"gb": Metric("Used today", "GB", daily=True)}
+    rules = (Rule("gb", "Over today's share", "{gb:.1f} GB used today", person_sets=True),)
+
+    def __init__(self):
+        self.gb = 0.5
+
+    def read(self, ctx):
+        return [Reading({"gb": self.gb})]
+
+
+def test_a_line_the_person_sets_is_off_until_set_and_alerts_once_it_is(tmp_path):
+    check = Allowance()
+    box = Box(tmp_path, check)
+    check.gb = 40.0
+    box.tick()
+    assert box.open() == []
+    (rule,) = box.view()["checks"][0]["rules"]
+    assert (rule["warn"], rule["default"], rule["person_sets"]) == (
+        None, {"warn": None, "critical": None}, True)  # fmt: skip
+
+    docs = box.view()["checks"]
+    settings.change(box.file, docs, {"check": "allowance", "limits": {"gb": {"warn": 30}}})
+    (rule,) = box.view()["checks"][0]["rules"]  # the panel sees it before the runner's next turn
+    assert rule["warn"] == 30
+    box.tick(60)  # its next reading
+    assert box.open() == ["allowance"]
+    assert box.sent == [("allowance", WARN, "40.0 GB used today")]
+
+    with pytest.raises(settings.InvalidChange):  # only the warning is the person's to set
+        settings.change(box.file, docs, {"check": "allowance", "limits": {"gb": {"critical": 50}}})
+    with pytest.raises(settings.InvalidChange, match="empty the field"):  # zero would alert all day
+        settings.change(box.file, docs, {"check": "allowance", "limits": {"gb": {"warn": 0}}})
+    settings.change(box.file, docs, {"check": "allowance", "limits": {"gb": None}})
+    box.tick(60)
+    assert box.open() == []
+    # A zero saved by a build before the refusal reads as no limit.
+    assert settings.line({"limits": {"gb": {"warn": 0}}}, "gb", "warn", None, True) is None
+
 # -- settings ------------------------------------------------------------------------------------
 
 RULES = [{"metric": "free", "below": True, "default": {"warn": 10, "critical": 5}},

@@ -394,6 +394,7 @@ def test_what_a_node_passes_on_for_others_is_not_this_computers_use(tmp_path):
         "visitors_mbps": pytest.approx(10),
         "month_down_gb": 0.03, "month_up_gb": 0.015, "month_visitors_gb": 0.075,
         "day_down_gb": 0.03, "day_up_gb": 0.015, "day_visitors_gb": 0.075,
+        "day_line_gb": 0.195,  # 105 MB in and 90 out: what a data allowance counts
     }  # fmt: skip
 
 
@@ -411,9 +412,14 @@ def test_far_more_than_usual_has_to_last_and_to_be_much(tmp_path):
 
     upload = rate(down=1, up=8)
     assert (upload["down_x"], upload["up_x"]) == (pytest.approx(10), pytest.approx(40))
+    # What usual is, so the panel can say how much its line is (never under LEAST_USUAL).
+    assert (upload["down_usual_mbps"], upload["up_usual_mbps"]) == (0.1, 0.2)
     assert raised(check, upload, 1740) == {}
     assert raised(check, upload, 1800) == {"up_x": 1}
-    assert raised(check, rate(down=2, up=2.5), 7200) == {}  # ten times little is little
+    assert raised(check, rate(down=2, up=2.5), 7200) == {}  # twice little is little
+    usual["up_mbps"] = 4
+    assert raised(check, rate(down=1, up=8), 1800) == {"up_x": 1}  # twice what is usual
+    assert raised(check, rate(down=1, up=7.9), 1800) == {}
 
 
 def test_the_months_total_adds_up_survives_a_restart_and_starts_again_next_month(
@@ -491,12 +497,70 @@ def test_a_spoiled_saved_total_counts_from_now(tmp_path, kept):
     assert [values[m] for m in totals] == [1] * 4
 
 
+def test_a_model_box_download_counts_once_finished_and_offline_keeps_the_days_line(
+    tmp_path, monkeypatch
+):
+    from senses.checks import traffic
+
+    gb = 10**9
+    box = {"listed": None}
+    monkeypatch.setattr(traffic, "installed_on_boxes", lambda: box["listed"])
+    connected(tmp_path)
+    check = Traffic()
+    moved(tmp_path, "eth0", 0, 0)
+    moved(tmp_path, "myst0", 0, 0)
+    check.read(Context(root=tmp_path, now=0))
+    # What the box holds when first seen is not today's download.
+    box["listed"] = {"tiiny": {"box/tiiny/a": 20 * gb}}
+    moved(tmp_path, "eth0", 3 * gb, 1 * gb)
+    moved(tmp_path, "myst0", gb, 0)  # a visitor's 1 GB: on the line twice
+    assert only(check, Context(root=tmp_path, now=300)) == {
+        "down_mbps": pytest.approx(53.33, abs=0.01), "up_mbps": 0,
+        "visitors_mbps": pytest.approx(26.67, abs=0.01),
+        "month_down_gb": 2, "month_up_gb": 0, "month_visitors_gb": 1, "month_boxes_gb": 0,
+        "day_down_gb": 2, "day_up_gb": 0, "day_visitors_gb": 1, "day_boxes_gb": 0, "day_line_gb": 4,
+    }  # fmt: skip
+    box["listed"] = {"tiiny": {"box/tiiny/a": 20 * gb, "box/tiiny/b": 5 * gb}}
+    assert only(check, Context(root=tmp_path, now=600))["day_boxes_gb"] == 0  # asked every 10 min
+    assert only(check, Context(root=tmp_path, now=900))["day_boxes_gb"] == 5
+    box["listed"] = None  # context not answering: nothing counted, nothing forgotten
+    assert only(check, Context(root=tmp_path, now=1500))["day_boxes_gb"] == 5
+    box["listed"] = {"tiiny": {"box/tiiny/b": 5 * gb}}  # a removed
+    write(tmp_path, "proc/net/route", "Iface\tDestination\tGateway\n")  # the cable is out
+    offline = only(check, Context(root=tmp_path, now=2100))
+    assert (offline["day_boxes_gb"], offline["day_line_gb"]) == (5, 9)
+    for at in range(2700, 5700, 600):  # missing for an hour: taken as deleted
+        only(check, Context(root=tmp_path, now=at))
+    # Downloaded again, a removed model counts again, after a restart too.
+    box["listed"] = {"tiiny": {"box/tiiny/a": 20 * gb, "box/tiiny/b": 5 * gb}}
+    assert only(Traffic(), Context(root=tmp_path, now=1))["day_boxes_gb"] == 25
+
+
+@pytest.mark.parametrize("models", [2, 4])
+def test_a_model_box_starting_again_is_not_a_download(tmp_path, monkeypatch, models):
+    """A box that is starting lists only the model it loaded so far: the others coming back
+    in the next listing were never downloaded."""
+    from senses.checks import traffic
+
+    gb = 10**9
+    held = {f"box/tiiny/{n}": 10 * gb for n in "abcd"[:models]}
+    box = {"listed": {"tiiny": held}}
+    monkeypatch.setattr(traffic, "installed_on_boxes", lambda: box["listed"])
+    check = Traffic()
+    assert only(check, Context(root=tmp_path, now=0))["day_boxes_gb"] == 0
+    assert len(held) == models
+    box["listed"] = {"tiiny": {"box/tiiny/a": 10 * gb}}
+    assert only(check, Context(root=tmp_path, now=600))["day_boxes_gb"] == 0
+    box["listed"] = {"tiiny": held}
+    assert only(check, Context(root=tmp_path, now=1200))["day_boxes_gb"] == 0
+
+
 def test_traffic_without_a_connection_or_after_another_cable(tmp_path):
     check = Traffic()
     offline = only(check, Context(root=tmp_path, now=1))
     assert offline == {
         "down_mbps": 0, "up_mbps": 0, "month_down_gb": 0, "month_up_gb": 0, "day_down_gb": 0,
-        "day_up_gb": 0,
+        "day_up_gb": 0, "day_line_gb": 0,
     }  # fmt: skip
     connected(tmp_path)
     moved(tmp_path, "eth0", 9000, 9000)
