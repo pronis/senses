@@ -160,10 +160,11 @@ def core() -> list[Check]:
     from senses.checks.services import Services
     from senses.checks.speed import Speed
     from senses.checks.traffic import Traffic
+    from senses.checks.web import Web
 
     return [
         Disk(), Memory(), Heat(), Graphics(), Network(), Speed(), Traffic(), Services(),
-        Crashes(),
+        Crashes(), Web(),
     ]  # fmt: skip
 
 
