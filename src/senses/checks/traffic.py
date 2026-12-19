@@ -204,7 +204,8 @@ class Traffic(Check):
             new += sum(size for model, size in models.items() if model not in was)
             # A box starting again lists only what it has loaded so far, so a model leaves what
             # is known only once it has been missing for an hour; downloaded again after that,
-            # it counts again.
+            # it counts again. shortcut: a box listing no model at all reads as unplugged, so
+            # one emptied of every model forgets none; upgrade if the listing names an empty box.
             missed = missed if isinstance(missed, dict) else {}
             missed = {model: missed.get(model, 0) + 1 for model in was if model not in models}
             missed = {model: times for model, times in missed.items() if times < FORGET_AFTER}
