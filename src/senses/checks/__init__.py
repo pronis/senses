@@ -47,7 +47,8 @@ class Rule:
     own line too, in the same direction; a line the person moved to alert sooner does without it.
     `person_sets` is a warning no default fits (a data allowance): it is off until the person sets
     it. `usual` names the figure that holds what is usual for a ratio's metric, so the panel can
-    say what the line comes to in the figure's own unit.
+    say what the line comes to in the figure's own unit; `usual_of` is the metric that usual is
+    learned for, which the person may set by hand instead.
     """
 
     metric: str
@@ -65,6 +66,7 @@ class Rule:
     remind_s: float = 6 * 3600.0
     person_sets: bool = False
     usual: str = ""
+    usual_of: str = ""
 
 
 @dataclass(frozen=True)
@@ -183,12 +185,14 @@ def _judgeable(check: Check) -> None:
     flags += [flag for rule in check.rules for flag in (rule.below, rule.person_sets)]
     figures = set()
     for rule in check.rules:
-        words += [rule.metric, rule.title, rule.text, rule.alert, rule.usual]
+        words += [rule.metric, rule.title, rule.text, rule.alert, rule.usual, rule.usual_of]
         numbers += [rule.margin, rule.hold_s, rule.remind_s]
         numbers += [line for line in (rule.warn, rule.critical) if line is not None]
         figures.add(rule.metric)
         if rule.usual:
             figures.add(rule.usual)
+        if rule.usual_of:
+            figures.add(rule.usual_of)
         if rule.also:
             metric, line = rule.also
             figures.add(metric)

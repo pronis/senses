@@ -103,6 +103,14 @@ def line(
     return value if movable and _number(value) else default
 
 
+def usual(entry: Mapping[str, Any], metric: str) -> float | None:
+    """What the person set as usual for a metric, which learning then never moves; None while
+    it is learned."""
+    set_ = entry.get("usual")
+    value = set_.get(metric) if isinstance(set_, dict) else None
+    return value if _number(value) and value > 0 else None
+
+
 def as_left(docs: list[dict[str, Any]]) -> dict[str, Any]:
     """The settings the runner went by, read back from what it wrote of each check."""
     return {
@@ -127,8 +135,10 @@ def change(file: Path, checks: list[dict[str, Any]], asked: Any) -> None:
 
     `checks` is the runner's own list, so only a check that exists, and only a line it has,
     can be named: the panel can never add a check or a command through here."""
-    if not isinstance(asked, dict) or set(asked) - {"check", "subject", "on", "limits", "tell"}:
-        raise InvalidChange("send a `check` with `on`, `limits` or `tell`")
+    if not isinstance(asked, dict) or set(asked) - {
+        "check", "subject", "on", "limits", "tell", "usual"
+    }:  # fmt: skip
+        raise InvalidChange("send a `check` with `on`, `limits`, `usual` or `tell`")
     doc = next((doc for doc in checks if doc["id"] == asked.get("check")), None)
     if doc is None:
         raise InvalidChange("no such check")
@@ -148,6 +158,10 @@ def change(file: Path, checks: list[dict[str, Any]], asked: Any) -> None:
         entry["limits"] = _limits(doc, entry.get("limits"), asked["limits"])
         if not entry["limits"]:
             del entry["limits"]
+    if "usual" in asked:
+        entry["usual"] = _usual(doc, entry.get("usual"), asked["usual"])
+        if not entry["usual"]:
+            del entry["usual"]
     data["checks"] = {**data.get("checks", {}), doc["id"]: entry}
     save(file, data)
 
@@ -190,6 +204,23 @@ def _limits(doc: Mapping[str, Any], before: Any, asked: Any) -> dict[str, Any]:
         if None not in both and (both[0] < both[1] if rule["below"] else both[0] > both[1]):
             raise InvalidChange("the warning has to come before the critical line")
         out[metric] = mine
+    return out
+
+
+def _usual(doc: Mapping[str, Any], before: Any, asked: Any) -> dict[str, Any]:
+    learned = {rule.get("usual_of") for rule in doc["rules"]} - {None, ""}
+    if not isinstance(asked, dict):
+        raise InvalidChange("`usual` is an object of metric to what is usual for it")
+    out = dict(before) if isinstance(before, dict) else {}
+    for metric, value in asked.items():
+        if metric not in learned and not (value is None and metric in out):
+            raise InvalidChange(f"this check learns no usual for {metric!r}")
+        if value is None:  # learned again
+            out.pop(metric, None)
+        elif _number(value) and value > 0:
+            out[metric] = value
+        else:
+            raise InvalidChange("what is usual is a number more than zero; empty it to learn it")
     return out
 
 
