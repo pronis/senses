@@ -47,7 +47,6 @@ class Web(Check):
         "site_on": Metric("The site is switched on", "yes/no", keep=False),
         "caddy_up": Metric("Web server running", "yes/no", keep=False),
         "auth_up": Metric("Sign-in service running", "yes/no", keep=False),
-        "down_min": Metric("Down for", "min", keep=False),
         "cert_days": Metric("Certificate days left", "days"),
         "dns_ok": Metric("Domain points here", "yes/no", keep=False),
         "refused_h": Metric("Turned away in an hour", ""),
@@ -60,12 +59,6 @@ class Web(Check):
         "failed_day": Metric("Failed sign-ins today", "", daily=True),
     }
     rules = (
-        Rule(
-            "down_min", "The web site is down",
-            "The site is switched on, but its web server or sign-in service has been stopped for "
-            "{down_min:.0f} min",
-            warn=1, critical=10, alert="down",
-        ),
         Rule(
             "cert_days", "The web site's certificate is about to expire",
             "The certificate has {cert_days:.0f} days left and was not renewed",
@@ -89,14 +82,12 @@ class Web(Check):
     )  # fmt: skip
 
     def __init__(self) -> None:
-        self._since: float | None = None
         self._address = Every(300, public_address)
         self._signins = Every(120, sign_ins)
 
     def read(self, ctx: Context) -> Iterable[Reading]:
         site = _site()
         if not site or not site.get("on"):
-            self._since = None
             return [Reading({"site_on": 0})]
         values: dict[str, float] = {"site_on": 1}
         domain = site.get("domain")
@@ -107,8 +98,8 @@ class Web(Check):
         by_name = {unit["Id"]: unit for unit in found}
         if shown is not None:
             up = [by_name.get(name, {}).get("ActiveState") == "active" for name in UNITS]
-            down = self._down(ctx, not all(up))
-            values |= {"caddy_up": int(up[0]), "auth_up": int(up[1]), "down_min": down}
+            # A stopped unit is alerted by the services check, which watches every pronis unit.
+            values |= {"caddy_up": int(up[0]), "auth_up": int(up[1])}
         values |= self._certificate(domain, by_name.get(UNITS[0], {}))
         mine = self._address()
         found_at = addresses(domain)
@@ -118,16 +109,6 @@ class Web(Check):
         if (counted := self._signins()) is not None:
             values |= counted
         return [Reading(values)]
-
-    def _down(self, ctx: Context, down: bool) -> float:
-        if not down:
-            self._since = None
-            return 0.0
-        if self._since is None:
-            # The runner was restarted: the alert opened after a minute of this trouble.
-            open_s = ctx.standing.get(f"{self.id}.down")
-            self._since = ctx.now - (0.0 if open_s is None else open_s + 60)
-        return (ctx.now - self._since) / 60
 
     @staticmethod
     def _certificate(domain: str, caddy: dict[str, str]) -> dict[str, float]:

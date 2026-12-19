@@ -140,7 +140,6 @@ def test_every_figure_on_a_running_site(door):
     )  # fmt: skip
     values = door.read(usual=lambda *_: 2.0)
     assert values["site_on"] == 1 and values["caddy_up"] and values["auth_up"]
-    assert values["down_min"] == 0
     assert 39.9 < values["cert_days"] <= 40
     assert values["dns_ok"] == 1
     assert (values["refused_country_h"], values["refused_blocklist_h"]) == (2, 1)
@@ -211,29 +210,12 @@ def test_a_file_that_is_no_certificate_gives_no_days(tmp_path, door):
     [systemctl(web_state="inactive"), systemctl(auth_state="failed"),
      "Id=pronis-web-auth.service\nActiveState=active\nEnvironment=\n"],  # Caddy's unit not there
 )  # fmt: skip
-def test_a_stopped_unit_counts_the_minutes_it_has_been_down(door, shown):
+def test_a_stopped_unit_shows_as_not_running_and_raises_nothing_of_its_own(door, shown):
+    # the services check alerts on every pronis unit; a second alert here would double it
     door.shown = shown
-    check = Web()
-    assert door.read(check, now=1000.0)["down_min"] == 0
-    assert door.read(check, now=1000.0 + 120)["down_min"] == 2
-    door.shown = systemctl()
-    assert door.read(check, now=1000.0 + 180)["down_min"] == 0
-
-
-def test_a_restarted_runner_goes_on_counting_from_the_alert_it_left_open(door):
-    door.shown = systemctl(web_state="inactive")
-    standing = {"web.down": 300.0}  # the alert opened after one minute and has stood 5 more
-    values = door.read(now=5000.0, standing=standing)
-    assert values["down_min"] == pytest.approx(6.0)
-
-
-def test_site_down_is_warned_after_a_minute_and_critical_after_ten():
-    check = Web()
-    down = lambda minutes: {"site_on": 1, "down_min": minutes}  # noqa: E731
-    assert raised(check, down(0.5), 7200) == {}
-    assert raised(check, down(1), 60) == {"down_min": 1}
-    assert raised(check, down(10), 60) == {"down_min": 2}
-    assert raised(check, down(0), 7200) == {}  # up again: cleared
+    values = door.read(now=1000.0)
+    assert (values["caddy_up"], values["auth_up"]) != (1, 1)
+    assert raised(Web(), values, 7200) == {}
 
 
 # -- the other alerts -----------------------------------------------------------------------------
@@ -287,7 +269,7 @@ def test_the_busiest_address_is_counted_not_the_total(door):
 def test_every_limit_can_be_moved_in_watching():
     for rule in Web.rules:
         assert rule.warn is not None or rule.critical is not None
-    assert {rule.alert for rule in Web.rules} == {"down", "cert", "dns", "refused", "burst"}
+    assert {rule.alert for rule in Web.rules} == {"cert", "dns", "refused", "burst"}
 
 
 # -- the log: missing, garbled, rolled ------------------------------------------------------------
