@@ -192,8 +192,13 @@ class Traffic(Check):
             known = self._totals["boxes"] = {}
         new = 0
         for box, models in listed.items():
-            if isinstance(known.get(box), dict):
-                new += sum(size for model, size in models.items() if model not in known[box])
+            if isinstance(was := known.get(box), dict):
+                new += sum(size for model, size in models.items() if model not in was)
+                # A box starting again lists only what it has loaded so far: one model gone is
+                # a deletion (downloaded again, it counts), more at once are kept as known.
+                # shortcut: two models deleted together are not counted when downloaded again.
+                if len(models) < len(was) - 1:
+                    models = {**was, **models}
             if known.get(box) != models:
                 known[box] = models
                 self._changed = True

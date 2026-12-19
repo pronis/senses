@@ -594,6 +594,8 @@ def test_a_line_the_person_sets_is_off_until_set_and_alerts_once_it_is(tmp_path)
     settings.change(box.file, docs, {"check": "allowance", "limits": {"gb": None}})
     box.tick(60)
     assert box.open() == []
+    # A zero saved by a build before the refusal reads as no limit.
+    assert settings.line({"limits": {"gb": {"warn": 0}}}, "gb", "warn", None, True) is None
 
 # -- settings ------------------------------------------------------------------------------------
 

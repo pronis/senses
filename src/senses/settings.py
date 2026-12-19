@@ -98,6 +98,8 @@ def line(
     mine = limits.get(metric) if isinstance(limits, dict) else None
     value = mine.get(level) if isinstance(mine, dict) else None
     movable = default is not None or (person_sets and level == "warn")
+    if default is None and _number(value) and value <= 0:
+        return None  # a person's limit of zero, saved before it was refused, alerts all day
     return value if movable and _number(value) else default
 
 
