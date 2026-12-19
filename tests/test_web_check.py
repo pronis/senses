@@ -172,6 +172,15 @@ def test_the_addresses_the_domain_has_must_include_the_public_one(door):
     assert door.read()["dns_ok"] == 1
 
 
+def test_the_domain_is_looked_up_at_most_every_five_minutes(door, monkeypatch):
+    asked = []
+    monkeypatch.setattr(web, "addresses", lambda domain: asked.append(domain) or door.found)
+    check = Web()
+    door.read(check)
+    door.read(check)
+    assert asked == [DOMAIN]  # a resolver that hangs costs one pass in five minutes, not every pass
+
+
 @pytest.mark.parametrize("which", ["mine", "found"])
 def test_an_address_that_cannot_be_learned_is_not_guessed(door, which):
     setattr(door, which, None if which == "mine" else set())
@@ -302,6 +311,15 @@ def test_an_empty_log_is_zero_and_one_of_garbage_is_not_available(door):
 def test_a_line_cut_off_halfway_costs_only_itself(door):
     whole = caddy_line("blocklist")
     door.lines(caddy_line("country"), whole[: len(whole) // 2], caddy_line("country"))
+    assert door.read()["refused_h"] == 2
+
+
+def test_a_line_of_the_wrong_shape_costs_only_itself(door):
+    odd_request, odd_ip = json.loads(caddy_line(status=429)), json.loads(caddy_line(status=429))
+    odd_request["request"] = "GET /"
+    odd_ip["request"]["client_ip"] = {"not": "an address"}
+    odd = (json.dumps(odd_request), json.dumps(odd_ip))
+    door.lines(caddy_line("country"), *odd, caddy_line("country"))
     assert door.read()["refused_h"] == 2
 
 

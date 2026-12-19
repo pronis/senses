@@ -90,6 +90,9 @@ class Web(Check):
     def __init__(self) -> None:
         self._address = Every(300, public_address)
         self._signins = Every(120, sign_ins)
+        # getaddrinfo takes no timeout: a resolver that hangs holds up one pass in five minutes
+        self._domain = ""
+        self._found_at = Every(300, lambda: addresses(self._domain))
 
     def read(self, ctx: Context) -> Iterable[Reading]:
         site = _site()
@@ -108,7 +111,8 @@ class Web(Check):
             values |= {"caddy_up": int(up[0]), "auth_up": int(up[1])}
         values |= self._certificate(domain, by_name.get(UNITS[0], {}))
         mine = self._address()
-        found_at = addresses(domain)
+        self._domain = domain
+        found_at = self._found_at()
         if mine and found_at:
             values["dns_ok"] = int(mine in found_at)
         values |= self._refusals(ctx)
@@ -238,7 +242,9 @@ def refusals(log: Path, now: float | None = None) -> tuple[Counter[str], int] | 
                     # rate_limit keys on client_ip; the socket's peer is a proxy's if one is trusted
                     who = row["request"].get("client_ip") or row["request"]["remote_ip"]
                     status = row.get("status")
-                except (ValueError, KeyError, TypeError):
+                    if not isinstance(who, str):
+                        raise TypeError(who)
+                except (ValueError, KeyError, TypeError, AttributeError):
                     unreadable += 1
                     continue
                 if now - HOUR_S <= at <= now and why in REASONS:
