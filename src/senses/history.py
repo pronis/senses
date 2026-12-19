@@ -18,9 +18,9 @@ from typing import Any
 MINUTE_DAYS, HOUR_DAYS = 14, 365
 #: Normal is drawn from the last eight weeks, and not before a full day is in.
 NORMAL_WEEKS, LEARNING_DAYS = 8, 1
-#: Fewest hours recorded, on two days or more, that tell what is usual for a check that
-#: records rarely; otherwise a day's worth (24).
-LEAST_ROWS = 5
+#: Days with something recorded that tell what is usual for a check that records once a day;
+#: otherwise a day's worth of hours (24).
+RARE_DAYS = 5
 #: The spread is never narrower than this share of the middle value, or a number that hardly
 #: ever moves would call its first small move abnormal.
 LEAST_SPREAD = 0.1
@@ -143,7 +143,7 @@ class History:
         """The usual value for this hour, worked out again from the last weeks at every call: of
         this kind of day (a weekday or the weekend) once three are in, of any day until then.
         Until a full day has passed after the first whole hour recorded and a day's worth of
-        hours (24) is recorded, or five on two days or more, or for an hour not yet seen on any
+        hours (24) is recorded, or five days have something, or for an hour not yet seen on any
         day, how many days are in while it is still learning."""
         rows = self._db.execute(
             "SELECT at, mean FROM hours WHERE metric = ? AND at >= ? ORDER BY at",
@@ -157,9 +157,9 @@ class History:
             alike = [row["mean"] for row in rows if _slot(row["at"])[1] == here[1]]
         # The first hour may be partial: a full day is counted from the first whole one.
         # A box off for days after its first hour has a day's time behind it, not a day's data:
-        # a day's worth of hours must also be recorded, or a few on two days for a check that
-        # records rarely (the speed test, once a day).
-        enough = len(rows) >= 24 or (len(rows) >= LEAST_ROWS and days >= 2)
+        # a day's worth of hours must also be recorded, or five days with something for a check
+        # that records once a day (the speed test).
+        enough = len(rows) >= 24 or days >= RARE_DAYS
         early = not enough or rows[0]["at"] + 3600 + DAY_S > now
         if early or days < LEARNING_DAYS or not alike:
             return {"learning": True, "days": days}
