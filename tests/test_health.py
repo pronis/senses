@@ -498,7 +498,7 @@ def test_a_total_of_the_day_is_its_highest_value_that_day_the_last_hour_included
         assert history.days("other", local(10, 0)) == []
 
 
-def test_normal_is_this_hour_of_this_kind_of_day_once_two_weeks_are_in(tmp_path):
+def test_normal_is_this_hour_of_this_kind_of_day_once_a_day_is_in(tmp_path):
     def local(day, hour):
         return time.mktime((2026, 11, day, hour, 0, 0, 0, 0, -1))
 
@@ -512,9 +512,13 @@ def test_normal_is_this_hour_of_this_kind_of_day_once_two_weeks_are_in(tmp_path)
                         "INSERT INTO hours VALUES ('net', ?, ?, ?)", (local(day, hour), value, 0)
                     )
 
-        fill(range(1, 14))
-        assert history.normal("net", local(16, 9)) == {"learning": True, "days": 13}
-        fill(range(14, 21))
+        assert history.normal("net", local(16, 9)) == {"learning": True, "days": 0}
+        # One Monday: its hours are known the next day, and a Saturday's until weekends are in.
+        fill([2])
+        assert history.normal("net", local(3, 9))["median"] == 102
+        assert history.normal("net", local(7, 9))["median"] == 102
+        assert history.normal("net", local(3, 15)) == {"learning": True, "days": 1}  # never seen
+        fill([1, *range(3, 21)])
         weekday = history.normal("net", local(23, 9))
         assert (weekday["learning"], weekday["days"]) == (False, 20)
         assert weekday["median"] == 111

@@ -17,7 +17,7 @@ from typing import Any
 
 MINUTE_DAYS, HOUR_DAYS = 14, 365
 #: Normal is drawn from the last eight weeks, and not before two weeks are in.
-NORMAL_WEEKS, LEARNING_DAYS = 8, 14
+NORMAL_WEEKS, LEARNING_DAYS = 8, 1
 #: The spread is never narrower than this share of the middle value, or a number that hardly
 #: ever moves would call its first small move abnormal.
 LEAST_SPREAD = 0.1
@@ -137,8 +137,9 @@ class History:
         return sorted(days.items())
 
     def normal(self, metric: str, now: float) -> dict[str, Any]:
-        """The usual value for this hour of this kind of day (a weekday or the weekend), or how
-        many days are in so far while it is still learning."""
+        """The usual value for this hour, worked out again from the last weeks at every call: of
+        this kind of day (a weekday or the weekend) once three are in, of any day until then; or,
+        for an hour not yet seen on any day, how many days are in while it is still learning."""
         rows = self._db.execute(
             "SELECT at, mean FROM hours WHERE metric = ? AND at >= ? ORDER BY at",
             (metric, now - NORMAL_WEEKS * 7 * DAY_S),
@@ -146,7 +147,10 @@ class History:
         days = len({time.localtime(row["at"])[:3] for row in rows})
         here = _slot(now)
         alike = [row["mean"] for row in rows if _slot(row["at"]) == here]
-        if days < LEARNING_DAYS or len(alike) < 3:
+        if len(alike) < 3:
+            # Too few days of this kind yet: this hour on any day, refined as days come in.
+            alike = [row["mean"] for row in rows if _slot(row["at"])[1] == here[1]]
+        if days < LEARNING_DAYS or not alike:
             return {"learning": True, "days": days}
         middle = statistics.median(alike)
         # 1.4826 turns the median distance into what a standard deviation would be.
