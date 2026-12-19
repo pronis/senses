@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import time
+import urllib.error
+import urllib.request
 from collections.abc import Iterable
+from pathlib import Path
 from typing import Any
 
 from senses import settings
@@ -20,9 +24,45 @@ VISITORS = "myst*"
 #: Usual is never taken for less than this, or the first web page at a quiet hour is 100 times it.
 LEAST_USUAL = 0.1
 #: This month's totals in GB, kept across restarts: what the kernel counts starts again at zero.
-MONTH = ("month_down_gb", "month_up_gb", "month_visitors_gb")
+MONTH = ("month_down_gb", "month_up_gb", "month_visitors_gb", "month_boxes_gb")
 #: Today's, kept the same way. The history keeps each day's last value, for a bar a day.
-DAY = ("day_down_gb", "day_up_gb", "day_visitors_gb")
+DAY = ("day_down_gb", "day_up_gb", "day_visitors_gb", "day_boxes_gb")
+#: A model box plugged in here (a Tiiny) downloads over its own Wi-Fi, which this computer
+#: cannot count. Context lists what each box has installed, finished downloads only, with sizes.
+BOXES_URL = "http://127.0.0.1:18701/v1/models?shared=installed"
+#: How often the boxes are asked: a download takes many minutes, and each ask reads the box.
+BOXES_EVERY_S = 600
+
+
+def installed_on_boxes() -> dict[str, dict[str, int]] | None:
+    """Each model box that answers, with each installed model's size in bytes; None when
+    context cannot be asked. A box that is unplugged or not ready is left out."""
+    tokens = Path(os.environ.get("PRONIS_TOKEN_DIR", "~/.config/pronis/tokens")).expanduser()
+    try:
+        token = (tokens / "senses").read_text().strip()
+        asked = urllib.request.Request(BOXES_URL, headers={"Authorization": f"Bearer {token}"})
+        with urllib.request.urlopen(asked, timeout=5) as answer:  # noqa: S310 - a fixed loopback URL
+            rows = json.load(answer).get("data")
+    except (OSError, ValueError, AttributeError):
+        return None
+    boxes: dict[str, dict[str, int]] = {}
+    for row in rows if isinstance(rows, list) else ():
+        box = row.get("pronis_box") if isinstance(row, dict) else None
+        owner = row.get("owned_by") if isinstance(row, dict) else None
+        if not isinstance(box, dict) or not box.get("available") or not isinstance(owner, str):
+            continue
+        size = box.get("size_bytes")
+        boxes.setdefault(row["owned_by"], {})[str(row.get("id"))] = size if type(size) is int else 0
+    return boxes
+
+
+def _line(totals: dict[str, float]) -> float:
+    """What the line carried today, as a data allowance counts it: what a Mysterium visitor
+    moves is on it once each way, and a model box's downloads came over the same internet."""
+    return round(
+        totals["day_down_gb"] + totals["day_up_gb"] + 2 * totals["day_visitors_gb"]
+        + totals["day_boxes_gb"], 3
+    )  # fmt: skip
 
 
 class Traffic(Check):
@@ -30,7 +70,8 @@ class Traffic(Check):
     title = "Network use"
     about = (
         "What this computer receives and sends. What a Mysterium node passes on for others is "
-        "taken out and shown apart."
+        "taken out and shown apart. What a model box plugged in here downloads is not measured: "
+        "each finished download is counted by its size."
     )
     learns = True
     metrics = {
@@ -47,6 +88,12 @@ class Traffic(Check):
         "day_down_gb": Metric("Received today", "GB", daily=True),
         "day_up_gb": Metric("Sent today", "GB", daily=True),
         "day_visitors_gb": Metric("Passed on by Mysterium today", "GB", daily=True),
+        "month_boxes_gb": Metric(
+            "Downloaded by a model box this month, finished downloads by size", "GB", keep=False
+        ),
+        "day_boxes_gb": Metric(
+            "Downloaded by a model box today, finished downloads by size", "GB", daily=True
+        ),
         # What a data allowance counts: everything the line carried, both ways.
         "day_line_gb": Metric("Carried by the line today", "GB", daily=True),
     }
@@ -74,6 +121,8 @@ class Traffic(Check):
     def __init__(self) -> None:
         self._before: tuple[float, str, dict[str, tuple[int, int]]] | None = None
         self._totals: dict[str, Any] | None = None
+        self._boxes_at: float | None = None
+        self._changed = False  # the boxes' list changed, to be saved with the totals
 
     def read(self, ctx: Context) -> Iterable[Reading]:
         if only_ipv6(ctx.root):
@@ -81,9 +130,10 @@ class Traffic(Check):
         route = default_route(ctx.root)
         if route is None:
             self._before = None
-            totals = self._add((0, 0, 0))
+            totals = self._add((0, 0, 0, self._downloaded(ctx.now)))
+            totals["day_line_gb"] = _line(totals)
             del totals["month_visitors_gb"], totals["day_visitors_gb"]
-            totals["day_line_gb"] = round(totals["day_down_gb"] + totals["day_up_gb"], 3)
+            self._boxes_shown(totals)
             return [Reading({"down_mbps": 0.0, "up_mbps": 0.0, **totals})]
         visitors = [path.name for path in (ctx.root / "sys/class/net").glob(VISITORS)]
         counts = {
@@ -109,10 +159,12 @@ class Traffic(Check):
         )  # fmt: skip
         own = [max(0, bytes_ - passed) for bytes_ in moved]
         down, up = (bytes_ * 8e-6 / seconds for bytes_ in own)
-        values = {"down_mbps": down, "up_mbps": up, **self._add((*own, passed))}
-        values["day_line_gb"] = round(
-            values["day_down_gb"] + values["day_up_gb"] + 2 * values["day_visitors_gb"], 3
-        )
+        values = {
+            "down_mbps": down, "up_mbps": up,
+            **self._add((*own, passed, self._downloaded(ctx.now))),
+        }  # fmt: skip
+        values["day_line_gb"] = _line(values)
+        self._boxes_shown(values)
         if visitors:
             values["visitors_mbps"] = passed * 8e-6 / seconds
         else:
@@ -124,10 +176,35 @@ class Traffic(Check):
                 values[metric.replace("_mbps", "_usual_mbps")] = max(usual, LEAST_USUAL)
         return [Reading(values)]
 
-    def _add(self, moved: tuple[int, int, int]) -> dict[str, float]:
-        """Adds bytes (received, sent, passed on) to this month's and today's totals and gives
-        them in GB."""
-        now = time.localtime(time.time())
+    def _downloaded(self, now: float) -> int:
+        """Bytes the model boxes finished downloading since they were last asked: the size of
+        each model listed now that was not before. What a box holds when first seen is not
+        counted. shortcut: a model updated under the same name, or the box's own system update,
+        is not seen; upgrade when the box reports its downloads itself."""
+        if self._boxes_at is not None and now - self._boxes_at < BOXES_EVERY_S:
+            return 0
+        self._boxes_at = now
+        listed = installed_on_boxes()
+        if listed is None:
+            return 0
+        known = self._load().setdefault("boxes", {})
+        if not isinstance(known, dict):
+            known = self._totals["boxes"] = {}
+        new = 0
+        for box, models in listed.items():
+            if isinstance(known.get(box), dict):
+                new += sum(size for model, size in models.items() if model not in known[box])
+            if known.get(box) != models:
+                known[box] = models
+                self._changed = True
+        return new
+
+    def _boxes_shown(self, values: dict[str, Any]) -> None:
+        """A computer that never had a model box plugged in shows no line for one."""
+        if not (self._totals or {}).get("boxes"):
+            del values["month_boxes_gb"], values["day_boxes_gb"]
+
+    def _load(self) -> dict[str, Any]:
         if self._totals is None:
             try:
                 self._totals = json.loads(state_path("traffic.json").read_text())
@@ -137,12 +214,20 @@ class Traffic(Check):
                         raise ValueError(metric)  # NaN would break the panel's JSON
             except (OSError, ValueError, TypeError, AttributeError):
                 self._totals = {}  # none yet, or unreadable: counted from now
+        return self._totals
+
+    def _add(self, moved: tuple[int, int, int, int]) -> dict[str, float]:
+        """Adds bytes (received, sent, passed on, downloaded by a model box) to this month's and
+        today's totals and gives them in GB."""
+        now = time.localtime(time.time())
+        self._load()
         for period, metrics, form in (("month", MONTH, "%Y-%m"), ("day", DAY, "%Y-%m-%d")):
             if self._totals.get(period) != (this := time.strftime(form, now)):
                 self._totals.update({period: this, **dict.fromkeys(metrics, 0.0)})
             for metric, bytes_ in zip(metrics, moved, strict=True):
                 self._totals[metric] += bytes_ / 1e9
-        if any(moved):
+        if any(moved) or self._changed:
+            self._changed = False
             try:
                 settings.save(state_path("traffic.json"), self._totals)
             except OSError:

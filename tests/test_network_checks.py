@@ -497,6 +497,43 @@ def test_a_spoiled_saved_total_counts_from_now(tmp_path, kept):
     assert [values[m] for m in totals] == [1] * 4
 
 
+def test_a_model_box_download_counts_once_finished_and_offline_keeps_the_days_line(
+    tmp_path, monkeypatch
+):
+    from senses.checks import traffic
+
+    gb = 10**9
+    box = {"listed": None}
+    monkeypatch.setattr(traffic, "installed_on_boxes", lambda: box["listed"])
+    connected(tmp_path)
+    check = Traffic()
+    moved(tmp_path, "eth0", 0, 0)
+    moved(tmp_path, "myst0", 0, 0)
+    check.read(Context(root=tmp_path, now=0))
+    # What the box holds when first seen is not today's download.
+    box["listed"] = {"tiiny": {"box/tiiny/a": 20 * gb}}
+    moved(tmp_path, "eth0", 3 * gb, 1 * gb)
+    moved(tmp_path, "myst0", gb, 0)  # a visitor's 1 GB: on the line twice
+    assert only(check, Context(root=tmp_path, now=300)) == {
+        "down_mbps": pytest.approx(53.33, abs=0.01), "up_mbps": 0,
+        "visitors_mbps": pytest.approx(26.67, abs=0.01),
+        "month_down_gb": 2, "month_up_gb": 0, "month_visitors_gb": 1, "month_boxes_gb": 0,
+        "day_down_gb": 2, "day_up_gb": 0, "day_visitors_gb": 1, "day_boxes_gb": 0, "day_line_gb": 4,
+    }  # fmt: skip
+    box["listed"] = {"tiiny": {"box/tiiny/a": 20 * gb, "box/tiiny/b": 5 * gb}}
+    assert only(check, Context(root=tmp_path, now=600))["day_boxes_gb"] == 0  # asked every 10 min
+    assert only(check, Context(root=tmp_path, now=900))["day_boxes_gb"] == 5
+    box["listed"] = None  # context not answering: nothing counted, nothing forgotten
+    assert only(check, Context(root=tmp_path, now=1500))["day_boxes_gb"] == 5
+    box["listed"] = {"tiiny": {"box/tiiny/b": 5 * gb}}  # a removed
+    write(tmp_path, "proc/net/route", "Iface\tDestination\tGateway\n")  # the cable is out
+    offline = only(check, Context(root=tmp_path, now=2100))
+    assert (offline["day_boxes_gb"], offline["day_line_gb"]) == (5, 9)
+    # Downloaded again, a removed model counts again, after a restart too.
+    box["listed"] = {"tiiny": {"box/tiiny/a": 20 * gb, "box/tiiny/b": 5 * gb}}
+    assert only(Traffic(), Context(root=tmp_path, now=1))["day_boxes_gb"] == 25
+
+
 def test_traffic_without_a_connection_or_after_another_cable(tmp_path):
     check = Traffic()
     offline = only(check, Context(root=tmp_path, now=1))

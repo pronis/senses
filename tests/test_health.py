@@ -589,6 +589,8 @@ def test_a_line_the_person_sets_is_off_until_set_and_alerts_once_it_is(tmp_path)
 
     with pytest.raises(settings.InvalidChange):  # only the warning is the person's to set
         settings.change(box.file, docs, {"check": "allowance", "limits": {"gb": {"critical": 50}}})
+    with pytest.raises(settings.InvalidChange, match="empty the field"):  # zero would alert all day
+        settings.change(box.file, docs, {"check": "allowance", "limits": {"gb": {"warn": 0}}})
     settings.change(box.file, docs, {"check": "allowance", "limits": {"gb": None}})
     box.tick(60)
     assert box.open() == []

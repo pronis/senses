@@ -85,7 +85,11 @@ def picked(data: Mapping[str, Any], check: str, subject: str, default: bool) -> 
 
 
 def line(
-    entry: Mapping[str, Any], metric: str, level: str, default: float | None, person_sets: bool = False
+    entry: Mapping[str, Any],
+    metric: str,
+    level: str,
+    default: float | None,
+    person_sets: bool = False,
 ) -> float | None:
     """A limit as this computer set it, else the check's own. Only a line the check has, or a
     warning the person sets, can be moved, and a value that is not a number leaves it where it
@@ -176,6 +180,9 @@ def _limits(doc: Mapping[str, Any], before: Any, asked: Any) -> dict[str, Any]:
             raise InvalidChange(f"{metric} takes {' and '.join(sorted(has))}")
         if not all(_number(value) and value >= 0 for value in lines.values()):
             raise InvalidChange("a limit is a number, zero or more")
+        # A line the person sets is off until set: zero would alert all day, not switch it off.
+        if rule.get("person_sets") and not all(value > 0 for value in lines.values()):
+            raise InvalidChange("a limit is more than zero; empty the field to switch it off")
         mine = {**(out.get(metric) if isinstance(out.get(metric), dict) else {}), **lines}
         both = [mine.get(level, rule["default"][level]) for level in ("warn", "critical")]
         if None not in both and (both[0] < both[1] if rule["below"] else both[0] > both[1]):
