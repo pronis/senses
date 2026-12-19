@@ -527,6 +527,11 @@ def test_normal_is_this_hour_of_this_kind_of_day_once_a_day_is_in(tmp_path):
         history._db.execute("INSERT INTO hours VALUES ('net', ?, 50, 0)", (local(9, 9),))
         assert history.normal("net", local(9, 10) + 1800)["learning"] is True
         history._db.execute("DELETE FROM hours WHERE at = ?", (local(9, 9),))
+        # A check that records once a day (the speed test): five days are enough.
+        for day in range(10, 15):
+            history._db.execute("INSERT INTO hours VALUES ('speed', ?, 50, 0)", (local(day, 5),))
+            known = history.normal("speed", local(day, 5) + 1800)
+            assert known.get("median") == (50 if day == 14 else None)
         for hour in range(1, 24):
             history._db.execute(
                 "INSERT INTO hours VALUES ('net', ?, 50, 0)", (local(2, 9) + hour * 3600,)
