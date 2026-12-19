@@ -213,7 +213,7 @@ def _usual(doc: Mapping[str, Any], before: Any, asked: Any) -> dict[str, Any]:
         raise InvalidChange("`usual` is an object of metric to what is usual for it")
     out = dict(before) if isinstance(before, dict) else {}
     for metric, value in asked.items():
-        if metric not in learned:
+        if metric not in learned and not (value is None and metric in out):
             raise InvalidChange(f"this check learns no usual for {metric!r}")
         if value is None:  # learned again
             out.pop(metric, None)

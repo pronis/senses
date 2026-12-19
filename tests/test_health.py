@@ -657,6 +657,12 @@ def test_a_usual_set_by_hand_is_used_and_never_learned_over(tmp_path):
     assert shown["rules"][0]["usual_set"] is None
     assert shown["readings"][0]["values"]["mbps_usual"] == 40
     assert "usual" not in json.loads(box.file.read_text())["checks"]["rate"]
+    # A figure left for a metric no rule learns any more can still be emptied.
+    raw = json.loads(box.file.read_text())
+    raw["checks"]["rate"]["usual"] = {"gone": 3}
+    box.file.write_text(json.dumps(raw))
+    settings.change(box.file, docs, {"check": "rate", "usual": {"gone": None}})
+    assert "gone" not in json.loads(box.file.read_text())["checks"]["rate"].get("usual", {})
 
 
 # -- settings ------------------------------------------------------------------------------------
