@@ -32,7 +32,13 @@ HOUR_S, BURST_S = 3600.0, 600.0
 #: Ten times a usual of nothing is still nothing, so the usual counts as this many an hour.
 LEAST_USUAL = 1.0
 DOMAIN = re.compile(r"[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?")
-SIGN_IN = re.compile(r"\[(AuthSuccess|AuthFailure)\]")
+#: oauth2-proxy's auth log: `<client> - <id> - <user> [<date time>] [<status>] <message>`, anchored
+#: to the line's start; a session cut for a login no longer listed is not a sign-in that failed.
+SIGN_IN = re.compile(
+    r"^\S+ - \S* - .* \[\d{4}/\d\d/\d\d \d\d:\d\d:\d\d\] "
+    r"\[(AuthSuccess|AuthFailure)\] (?!Invalid authorization via session)",
+    re.M,
+)
 
 
 class Web(Check):
@@ -87,7 +93,7 @@ class Web(Check):
 
     def read(self, ctx: Context) -> Iterable[Reading]:
         site = _site()
-        if not site or not site.get("on"):
+        if not site or site.get("on") is not True:
             return [Reading({"site_on": 0})]
         values: dict[str, float] = {"site_on": 1}
         domain = site.get("domain")
@@ -140,7 +146,9 @@ def _site() -> dict | None:
 
 
 def refused_log() -> Path:
-    return Path("~/.local/state/pronis/web/refused.log").expanduser()
+    # web.sh's WEB_STATE: the state home, else ~/.local/state.
+    state = os.environ.get("XDG_STATE_HOME") or "~/.local/state"
+    return Path(state).expanduser() / "pronis/web/refused.log"
 
 
 def _certificates(domain: str, caddy: dict[str, str]) -> list[Path]:
@@ -227,7 +235,8 @@ def refusals(log: Path, now: float | None = None) -> tuple[Counter[str], int] | 
                 try:
                     row = json.loads(line)
                     at, why = float(row["ts"]), row["reason"]
-                    who = row["request"]["remote_ip"]
+                    # rate_limit keys on client_ip; the socket's peer is a proxy's if one is trusted
+                    who = row["request"].get("client_ip") or row["request"]["remote_ip"]
                     status = row.get("status")
                 except (ValueError, KeyError, TypeError):
                     unreadable += 1
@@ -246,10 +255,8 @@ def refusals(log: Path, now: float | None = None) -> tuple[Counter[str], int] | 
 
 def sign_ins() -> dict[str, float] | None:
     """Sign-ins and failed ones since midnight, counted off the sign-in proxy's journal."""
-    shown = output(
-        ["journalctl", "--user", "-u", UNITS[1], "--since", "today", "-o", "cat", "--no-pager",
-         "-q"]  # fmt: skip
-    )
+    since_midnight = ["--since", "today", "-o", "cat", "--no-pager", "-q"]
+    shown = output(["journalctl", "--user", "-u", UNITS[1], *since_midnight])
     if shown is None:
         return None
     found = Counter(match[1] for match in SIGN_IN.finditer(shown))

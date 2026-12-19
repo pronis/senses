@@ -19,19 +19,20 @@ MINE = "198.51.100.4"
 FRIEND_IP, FRIEND_MAIL = "203.0.113.7", "friend@example.org"
 
 
-def caddy_line(why="country", ip=FRIEND_IP, status=403, ago=60.0):
-    """One line of Caddy's JSON access log (its documented fields), plus the door's `reason`."""
+def caddy_line(why="country", ip=FRIEND_IP, status=403, ago=60.0, peer=None):
+    """One line as the door's Caddyfile writes refused.log: Caddy's JSON access log with
+    `request>headers`, `request>tls` and `resp_headers` deleted and `reason` appended. `peer` is
+    the socket's address when it is not the visitor's (a trusted private proxy in front)."""
     return json.dumps(
         {
             "level": "info", "ts": time.time() - ago, "logger": "http.log.access.log0",
             "msg": "handled request",
             "request": {
-                "remote_ip": ip, "remote_port": "41342", "client_ip": ip, "proto": "HTTP/2.0",
-                "method": "GET", "host": DOMAIN, "uri": "/chat",
-                "headers": {"User-Agent": ["curl/7.82.0"], "Accept": ["*/*"]},
+                "remote_ip": peer or ip, "remote_port": "41342", "client_ip": ip,
+                "proto": "HTTP/2.0", "method": "GET", "host": DOMAIN, "uri": "/chat",
             },
             "bytes_read": 0, "user_id": "", "duration": 0.000929675, "size": 0,
-            "status": status, "resp_headers": {"Server": ["Caddy"]}, "reason": why,
+            "status": status, "reason": why,
         }
     )  # fmt: skip
 
@@ -44,6 +45,9 @@ AUTH_LOG = (
     "203.0.113.9 - 51aa07 - - [2026/12/19 09:20:11] [AuthFailure] Invalid authentication via "
     "OAuth2: unauthorized\n"
     "2026/12/19 09:20:12 oauthproxy.go:900: some other line\n"
+    f"{FRIEND_IP} - 8d3c - {FRIEND_MAIL} [2026/12/19 09:21:00] [AuthFailure] Invalid authorization "
+    "via session (unauthorized): removing session Session{}\n"
+    "&{GET /x HTTP/1.1} [AuthSuccess] a request dump that only mentions the tag\n"
 )
 
 
@@ -116,6 +120,12 @@ def only_values(check, ctx):
 
 
 # -- a box without the site -----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("on", ["yes", 1, "true", None])
+def test_only_a_true_on_switches_the_site_on(door, on):
+    door.on(on)  # install's own reading: `on` is True or the site is off
+    assert door.read() == {"site_on": 0}
 
 
 def test_a_box_without_the_site_says_it_is_off_and_raises_nothing(door, home, monkeypatch):
@@ -323,6 +333,25 @@ def test_a_log_cut_short_between_two_reads_is_read_as_it_is_then(door):
     assert door.read(check)["refused_h"] == 50
     door.lines(caddy_line("country"))  # Caddy rolled and started again
     assert door.read(check)["refused_h"] == 1
+
+
+def test_the_log_is_where_xdg_state_home_puts_the_door_state(door, home, monkeypatch):
+    elsewhere = home / "state-home"
+    monkeypatch.setenv("XDG_STATE_HOME", str(elsewhere))
+    assert "refused_h" not in door.read()  # nothing there yet
+    log = elsewhere / "pronis/web/refused.log"
+    log.parent.mkdir(parents=True)
+    log.write_text(caddy_line("rate", status=429) + "\n")
+    assert door.read()["refused_rate_h"] == 1
+
+
+def test_a_429_is_counted_for_the_visitor_not_for_the_proxy_in_front(door):
+    door.lines(*[caddy_line("rate", status=429, ip=f"203.0.113.{n}", peer="192.168.1.1")
+                 for n in range(1, 120)])  # fmt: skip
+    assert door.read()["burst_429"] == 1
+    door.lines(*[caddy_line("rate", status=429, ip=FRIEND_IP, peer="192.168.1.1")
+                 for _ in range(130)])  # fmt: skip
+    assert door.read()["burst_429"] == 130
 
 
 # -- sign-ins and the journal ---------------------------------------------------------------------
