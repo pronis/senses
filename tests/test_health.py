@@ -516,6 +516,13 @@ def test_normal_is_this_hour_of_this_kind_of_day_once_a_day_is_in(tmp_path):
                     )
 
         assert history.normal("net", local(16, 9)) == {"learning": True, "days": 0}
+        # Nothing is said about what is usual until a full day has passed after the first whole
+        # hour: the first one may be partial (Pronis started at 9:30 on the 2nd).
+        history._db.execute("INSERT INTO hours VALUES ('net', ?, 50, 0)", (local(2, 9),))
+        history._db.execute("INSERT INTO hours VALUES ('net', ?, 50, 0)", (local(2, 10),))
+        assert history.normal("net", local(3, 9) + 1800)["learning"] is True
+        assert history.normal("net", local(3, 10) + 1800)["median"] == 50
+        history._db.execute("DELETE FROM hours")
         # One Monday: its hours are known the next day, and a Saturday's until weekends are in.
         fill([2])
         assert history.normal("net", local(3, 9))["median"] == 102

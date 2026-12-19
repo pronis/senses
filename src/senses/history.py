@@ -138,8 +138,9 @@ class History:
 
     def normal(self, metric: str, now: float) -> dict[str, Any]:
         """The usual value for this hour, worked out again from the last weeks at every call: of
-        this kind of day (a weekday or the weekend) once three are in, of any day until then; or,
-        for an hour not yet seen on any day, how many days are in while it is still learning."""
+        this kind of day (a weekday or the weekend) once three are in, of any day until then. Until a
+        full day has passed after the first whole hour recorded, or for an hour not yet seen on any
+        day, how many days are in while it is still learning."""
         rows = self._db.execute(
             "SELECT at, mean FROM hours WHERE metric = ? AND at >= ? ORDER BY at",
             (metric, now - NORMAL_WEEKS * 7 * DAY_S),
@@ -150,7 +151,9 @@ class History:
         if len(alike) < 3:
             # Too few days of this kind yet: this hour on any day, refined as days come in.
             alike = [row["mean"] for row in rows if _slot(row["at"])[1] == here[1]]
-        if days < LEARNING_DAYS or not alike:
+        # The first hour may be partial: a full day is counted from the first whole one.
+        early = not rows or rows[0]["at"] + 3600 + DAY_S > now
+        if early or days < LEARNING_DAYS or not alike:
             return {"learning": True, "days": days}
         middle = statistics.median(alike)
         # 1.4826 turns the median distance into what a standard deviation would be.
