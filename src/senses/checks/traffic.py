@@ -39,25 +39,35 @@ class Traffic(Check):
         "visitors_mbps": Metric("Passed on by Mysterium", "Mbit/s"),
         "down_x": Metric("Receiving", TIMES, keep=False),
         "up_x": Metric("Sending", TIMES, keep=False),
+        "down_usual_mbps": Metric("Receiving, usual at this hour", "Mbit/s", keep=False),
+        "up_usual_mbps": Metric("Sending, usual at this hour", "Mbit/s", keep=False),
         "month_down_gb": Metric("Received this month", "GB", keep=False),
         "month_up_gb": Metric("Sent this month", "GB", keep=False),
         "month_visitors_gb": Metric("Passed on by Mysterium this month", "GB", keep=False),
         "day_down_gb": Metric("Received today", "GB", daily=True),
         "day_up_gb": Metric("Sent today", "GB", daily=True),
         "day_visitors_gb": Metric("Passed on by Mysterium today", "GB", daily=True),
+        # What a data allowance counts: everything the line carried, both ways.
+        "day_line_gb": Metric("Carried by the line today", "GB", daily=True),
     }
     rules = (
         Rule(
             "up_x", "This computer is sending far more than usual",
             "It has sent {up_mbps:.0f} Mbit/s for half an hour, {up_x:.0f} times what is usual at "
             "this time",
-            warn=10, margin=3, hold_s=1800, also=("up_mbps", 3), alert="up",
+            warn=2, margin=0.5, hold_s=1800, also=("up_mbps", 3), alert="up", usual="up_usual_mbps",
         ),
         Rule(
             "down_x", "This computer is receiving far more than usual",
             "It has received {down_mbps:.0f} Mbit/s for half an hour, {down_x:.0f} times what is "
             "usual at this time",
-            warn=10, margin=3, hold_s=1800, also=("down_mbps", 20), alert="down",
+            warn=2, margin=0.5, hold_s=1800, also=("down_mbps", 20), alert="down",
+            usual="down_usual_mbps",
+        ),
+        Rule(
+            "day_line_gb", "This connection carried more than your daily share",
+            "It has carried {day_line_gb:.1f} GB today, received and sent",
+            person_sets=True, alert="day", remind_s=86400,
         ),
     )  # fmt: skip
 
@@ -73,6 +83,7 @@ class Traffic(Check):
             self._before = None
             totals = self._add((0, 0, 0))
             del totals["month_visitors_gb"], totals["day_visitors_gb"]
+            totals["day_line_gb"] = round(totals["day_down_gb"] + totals["day_up_gb"], 3)
             return [Reading({"down_mbps": 0.0, "up_mbps": 0.0, **totals})]
         visitors = [path.name for path in (ctx.root / "sys/class/net").glob(VISITORS)]
         counts = {
@@ -99,6 +110,9 @@ class Traffic(Check):
         own = [max(0, bytes_ - passed) for bytes_ in moved]
         down, up = (bytes_ * 8e-6 / seconds for bytes_ in own)
         values = {"down_mbps": down, "up_mbps": up, **self._add((*own, passed))}
+        values["day_line_gb"] = round(
+            values["day_down_gb"] + values["day_up_gb"] + 2 * values["day_visitors_gb"], 3
+        )
         if visitors:
             values["visitors_mbps"] = passed * 8e-6 / seconds
         else:
@@ -107,6 +121,7 @@ class Traffic(Check):
             usual = ctx.usual(metric, "")
             if usual is not None:
                 values[times] = values[metric] / max(usual, LEAST_USUAL)
+                values[metric.replace("_mbps", "_usual_mbps")] = max(usual, LEAST_USUAL)
         return [Reading(values)]
 
     def _add(self, moved: tuple[int, int, int]) -> dict[str, float]:

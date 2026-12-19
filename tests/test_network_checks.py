@@ -394,6 +394,7 @@ def test_what_a_node_passes_on_for_others_is_not_this_computers_use(tmp_path):
         "visitors_mbps": pytest.approx(10),
         "month_down_gb": 0.03, "month_up_gb": 0.015, "month_visitors_gb": 0.075,
         "day_down_gb": 0.03, "day_up_gb": 0.015, "day_visitors_gb": 0.075,
+        "day_line_gb": 0.195,  # 105 MB in and 90 out: what a data allowance counts
     }  # fmt: skip
 
 
@@ -411,9 +412,14 @@ def test_far_more_than_usual_has_to_last_and_to_be_much(tmp_path):
 
     upload = rate(down=1, up=8)
     assert (upload["down_x"], upload["up_x"]) == (pytest.approx(10), pytest.approx(40))
+    # What usual is, so the panel can say how much its line is (never under LEAST_USUAL).
+    assert (upload["down_usual_mbps"], upload["up_usual_mbps"]) == (0.1, 0.2)
     assert raised(check, upload, 1740) == {}
     assert raised(check, upload, 1800) == {"up_x": 1}
-    assert raised(check, rate(down=2, up=2.5), 7200) == {}  # ten times little is little
+    assert raised(check, rate(down=2, up=2.5), 7200) == {}  # twice little is little
+    usual["up_mbps"] = 4
+    assert raised(check, rate(down=1, up=8), 1800) == {"up_x": 1}  # twice what is usual
+    assert raised(check, rate(down=1, up=7.9), 1800) == {}
 
 
 def test_the_months_total_adds_up_survives_a_restart_and_starts_again_next_month(
@@ -496,7 +502,7 @@ def test_traffic_without_a_connection_or_after_another_cable(tmp_path):
     offline = only(check, Context(root=tmp_path, now=1))
     assert offline == {
         "down_mbps": 0, "up_mbps": 0, "month_down_gb": 0, "month_up_gb": 0, "day_down_gb": 0,
-        "day_up_gb": 0,
+        "day_up_gb": 0, "day_line_gb": 0,
     }  # fmt: skip
     connected(tmp_path)
     moved(tmp_path, "eth0", 9000, 9000)
