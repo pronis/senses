@@ -529,23 +529,26 @@ def test_a_model_box_download_counts_once_finished_and_offline_keeps_the_days_li
     write(tmp_path, "proc/net/route", "Iface\tDestination\tGateway\n")  # the cable is out
     offline = only(check, Context(root=tmp_path, now=2100))
     assert (offline["day_boxes_gb"], offline["day_line_gb"]) == (5, 9)
+    for at in range(2700, 5700, 600):  # missing for an hour: taken as deleted
+        only(check, Context(root=tmp_path, now=at))
     # Downloaded again, a removed model counts again, after a restart too.
     box["listed"] = {"tiiny": {"box/tiiny/a": 20 * gb, "box/tiiny/b": 5 * gb}}
     assert only(Traffic(), Context(root=tmp_path, now=1))["day_boxes_gb"] == 25
 
 
-def test_a_model_box_starting_again_is_not_a_download(tmp_path, monkeypatch):
+@pytest.mark.parametrize("models", [2, 4])
+def test_a_model_box_starting_again_is_not_a_download(tmp_path, monkeypatch, models):
     """A box that is starting lists only the model it loaded so far: the others coming back
     in the next listing were never downloaded."""
     from senses.checks import traffic
 
     gb = 10**9
-    held = {f"box/tiiny/{n}": 10 * gb for n in "abcd"}
+    held = {f"box/tiiny/{n}": 10 * gb for n in "abcd"[:models]}
     box = {"listed": {"tiiny": held}}
     monkeypatch.setattr(traffic, "installed_on_boxes", lambda: box["listed"])
     check = Traffic()
     assert only(check, Context(root=tmp_path, now=0))["day_boxes_gb"] == 0
-    assert len(held) > 2
+    assert len(held) == models
     box["listed"] = {"tiiny": {"box/tiiny/a": 10 * gb}}
     assert only(check, Context(root=tmp_path, now=600))["day_boxes_gb"] == 0
     box["listed"] = {"tiiny": held}

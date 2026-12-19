@@ -32,6 +32,8 @@ DAY = ("day_down_gb", "day_up_gb", "day_visitors_gb", "day_boxes_gb")
 BOXES_URL = "http://127.0.0.1:18701/v1/models?shared=installed"
 #: How often the boxes are asked: a download takes many minutes, and each ask reads the box.
 BOXES_EVERY_S = 600
+#: Listings a model may be missing from before it is taken as deleted: an hour.
+FORGET_AFTER = 6
 
 
 def installed_on_boxes() -> dict[str, dict[str, int]] | None:
@@ -190,18 +192,25 @@ class Traffic(Check):
         known = self._load().setdefault("boxes", {})
         if not isinstance(known, dict):
             known = self._totals["boxes"] = {}
+        gone = self._totals.setdefault("boxes_gone", {})
+        if not isinstance(gone, dict):
+            gone = self._totals["boxes_gone"] = {}
         new = 0
         for box, models in listed.items():
-            if isinstance(was := known.get(box), dict):
-                new += sum(size for model, size in models.items() if model not in was)
-                # A box starting again lists only what it has loaded so far: one model gone is
-                # a deletion (downloaded again, it counts), more at once are kept as known.
-                # shortcut: two models deleted together are not counted when downloaded again.
-                if len(models) < len(was) - 1:
-                    models = {**was, **models}
-            if known.get(box) != models:
-                known[box] = models
-                self._changed = True
+            was, missed = known.get(box), gone.get(box)
+            if not isinstance(was, dict):
+                known[box], self._changed = models, True
+                continue
+            new += sum(size for model, size in models.items() if model not in was)
+            # A box starting again lists only what it has loaded so far, so a model leaves what
+            # is known only once it has been missing for an hour; downloaded again after that,
+            # it counts again.
+            missed = missed if isinstance(missed, dict) else {}
+            missed = {model: missed.get(model, 0) + 1 for model in was if model not in models}
+            missed = {model: times for model, times in missed.items() if times < FORGET_AFTER}
+            held = {**{model: was[model] for model in missed}, **models}
+            if (held, missed) != (was, gone.get(box, {})):
+                known[box], gone[box], self._changed = held, missed, True
         return new
 
     def _boxes_shown(self, values: dict[str, Any]) -> None:
