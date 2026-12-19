@@ -46,7 +46,7 @@ Not yet importable from the gateway venv. The decided fix is a `PYTHONPATH` drop
 | `src/senses/auth.py` | shared-local-token check (Spec 2 rule 5) |
 | `src/senses/config.py` | environment plus the one shared secret file |
 | `src/senses/plugin.py` | the module name the plugin loader imports |
-| `src/senses/checks/` | the check contract and the core checks: disk, memory, heat, services |
+| `src/senses/checks/` | the check contract and the core checks: disk, memory, heat, services, web door |
 | `src/senses/health.py` | runs the checks, holds numbers against their lines, keeps the alerts; the panel's view |
 | `src/senses/history.py` | `health.db`: minutes, hours, the normal range, alerts |
 | `src/senses/settings.py` | `~/.config/pronis/senses.json`, the only writer of it |
