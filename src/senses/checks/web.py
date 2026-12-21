@@ -27,10 +27,13 @@ from senses.checks.services import units
 UNITS = ("pronis-web.service", "pronis-web-auth.service")
 #: Cloudflare, the outside party the network checks already use, says which address it sees.
 TRACE = "https://1.1.1.1/cdn-cgi/trace"
-REASONS = ("country", "blocklist", "rate")
+REASONS = ("country", "blocklist", "rate", "probe")
 HOUR_S, BURST_S = 3600.0, 600.0
 #: Ten times a usual of nothing is still nothing, so the usual counts as this many an hour.
 LEAST_USUAL = 1.0
+#: Until a usual is learned (14 days) refusals count against this many an hour, so the line at
+#: ten times the usual is 200 turned away in an hour.
+FALLBACK_USUAL = 20.0
 DOMAIN = re.compile(r"[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?")
 #: oauth2-proxy's auth log: `<client> - <id> - <user> [<date time>] [<status>] <message>`, anchored
 #: to the line's start; a session cut for a login no longer listed is not a sign-in that failed.
@@ -59,6 +62,7 @@ class Web(Check):
         "refused_country_h": Metric("Turned away, other country", ""),
         "refused_blocklist_h": Metric("Turned away, blocklist", ""),
         "refused_rate_h": Metric("Turned away, too many requests", ""),
+        "refused_probe_h": Metric("Turned away, scanner probe", ""),
         "refused_x": Metric("Turned away", "× usual", keep=False),
         "burst_429": Metric("Most 429s from one address in 10 minutes", "", keep=False),
         "signins_day": Metric("Signed in today", "", daily=True),
@@ -84,6 +88,17 @@ class Web(Check):
             "burst_429", "One address is flooding the web site",
             "One address was answered 429 {burst_429:.0f} times in 10 minutes",
             warn=100, margin=20, alert="burst",
+        ),
+        Rule(
+            "refused_probe_h", "Someone is probing the web site",
+            "{refused_probe_h:.0f} scanner probes in an hour were turned away before sign-in",
+            warn=50, margin=10, hold_s=600, alert="probe",
+        ),
+        Rule(
+            "failed_day", "People are failing to sign in to the web site",
+            "{failed_day:.0f} sign-ins failed today: someone got through Google but is not on the "
+            "list",
+            warn=5, margin=1, alert="signin", remind_s=24 * 3600,
         ),
     )  # fmt: skip
 
@@ -136,8 +151,9 @@ class Web(Check):
         values["refused_h"] = sum(per.values())
         values["burst_429"] = burst
         usual = ctx.usual("refused_h", "")
-        if usual is not None:  # not for the first 14 days
-            values["refused_x"] = values["refused_h"] / max(usual, LEAST_USUAL)
+        if usual is None:  # the first 14 days
+            usual = FALLBACK_USUAL
+        values["refused_x"] = values["refused_h"] / max(usual, LEAST_USUAL)
         return values
 
 
