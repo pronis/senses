@@ -31,8 +31,8 @@ REASONS = ("country", "blocklist", "rate", "probe")
 HOUR_S, BURST_S = 3600.0, 600.0
 #: Ten times a usual of nothing is still nothing, so the usual counts as this many an hour.
 LEAST_USUAL = 1.0
-#: Until a usual is learned (its first day) a figure counts against this many an hour, so the
-#: line at ten times the usual is 200 in an hour.
+#: While no usual is learned for the hour (the first day, or an hour the box was never on), a
+#: figure counts against this many an hour, so the line at ten times the usual is 200 an hour.
 FALLBACK_USUAL = 20.0
 #: Probes are counted apart from the other refusals: any public address is scanned every day,
 #: so they would swamp the usual of what the site itself turned away.
@@ -156,7 +156,7 @@ class Web(Check):
         values["burst_429"] = burst
         for metric, times in (("refused_h", "refused_x"), ("refused_probe_h", "probe_x")):
             usual = ctx.usual(metric, "")
-            if usual is None:  # the first day
+            if usual is None:  # nothing learned for this hour (FALLBACK_USUAL)
                 usual = FALLBACK_USUAL
             values[times] = values[metric] / max(usual, LEAST_USUAL)
         return values
