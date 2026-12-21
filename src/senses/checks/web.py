@@ -31,9 +31,12 @@ REASONS = ("country", "blocklist", "rate", "probe")
 HOUR_S, BURST_S = 3600.0, 600.0
 #: Ten times a usual of nothing is still nothing, so the usual counts as this many an hour.
 LEAST_USUAL = 1.0
-#: Until a usual is learned (14 days) refusals count against this many an hour, so the line at
-#: ten times the usual is 200 turned away in an hour.
+#: Until a usual is learned (its first day) a figure counts against this many an hour, so the
+#: line at ten times the usual is 200 in an hour.
 FALLBACK_USUAL = 20.0
+#: Probes are counted apart from the other refusals: any public address is scanned every day,
+#: so they would swamp the usual of what the site itself turned away.
+GUARDS = ("country", "blocklist", "rate")
 DOMAIN = re.compile(r"[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?")
 #: oauth2-proxy's auth log: `<client> - <id> - <user> [<date time>] [<status>] <message>`, anchored
 #: to the line's start; a session cut for a login no longer listed is not a sign-in that failed.
@@ -58,12 +61,13 @@ class Web(Check):
         "auth_up": Metric("Sign-in service running", "yes/no", keep=False),
         "cert_days": Metric("Certificate days left", "days"),
         "dns_ok": Metric("Domain points here", "yes/no", keep=False),
-        "refused_h": Metric("Turned away in an hour", ""),
+        "refused_h": Metric("Turned away in an hour, probes aside", ""),
         "refused_country_h": Metric("Turned away, other country", ""),
         "refused_blocklist_h": Metric("Turned away, blocklist", ""),
         "refused_rate_h": Metric("Turned away, too many requests", ""),
         "refused_probe_h": Metric("Turned away, scanner probe", ""),
         "refused_x": Metric("Turned away", "× usual", keep=False),
+        "probe_x": Metric("Scanner probes", "× usual", keep=False),
         "burst_429": Metric("Most 429s from one address in 10 minutes", "", keep=False),
         "signins_day": Metric("Signed in today", "", daily=True),
         "failed_day": Metric("Failed sign-ins today", "", daily=True),
@@ -90,14 +94,14 @@ class Web(Check):
             warn=100, margin=20, alert="burst",
         ),
         Rule(
-            "refused_probe_h", "Someone is probing the web site",
-            "{refused_probe_h:.0f} scanner probes in an hour were turned away before sign-in",
-            warn=50, margin=10, hold_s=600, alert="probe",
+            "probe_x", "Someone is probing the web site far more than usual",
+            "{refused_probe_h:.0f} scanner probes in an hour were answered 404 before sign-in, "
+            "{probe_x:.0f} times the usual",
+            warn=10, margin=3, hold_s=600, also=("refused_probe_h", 200), alert="probe",
         ),
         Rule(
-            "failed_day", "People are failing to sign in to the web site",
-            "{failed_day:.0f} sign-ins failed today: someone got through Google but is not on the "
-            "list",
+            "failed_day", "Sign-ins to the web site are failing",
+            "{failed_day:.0f} sign-ins failed today",
             warn=5, margin=1, alert="signin", remind_s=24 * 3600,
         ),
     )  # fmt: skip
@@ -148,12 +152,13 @@ class Web(Check):
             return {}
         per, burst = counted
         values: dict[str, float] = {f"refused_{why}_h": per[why] for why in REASONS}
-        values["refused_h"] = sum(per.values())
+        values["refused_h"] = sum(per[why] for why in GUARDS)
         values["burst_429"] = burst
-        usual = ctx.usual("refused_h", "")
-        if usual is None:  # the first 14 days
-            usual = FALLBACK_USUAL
-        values["refused_x"] = values["refused_h"] / max(usual, LEAST_USUAL)
+        for metric, times in (("refused_h", "refused_x"), ("refused_probe_h", "probe_x")):
+            usual = ctx.usual(metric, "")
+            if usual is None:  # the first day
+                usual = FALLBACK_USUAL
+            values[times] = values[metric] / max(usual, LEAST_USUAL)
         return values
 
 

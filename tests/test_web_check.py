@@ -184,28 +184,30 @@ def test_two_hundred_turned_away_in_an_hour_warns_before_a_usual_is_learned(door
     assert standing(200, usual=lambda *_: 100.0) == {}
 
 
-def test_probes_are_counted_by_their_own_reason(door):
+def test_probes_are_counted_by_their_own_reason_and_kept_out_of_the_refusals(door):
     door.lines(
         caddy_line("probe", status=404), caddy_line("probe", status=404), caddy_line("country")
     )
     values = door.read()
-    assert (values["refused_probe_h"], values["refused_h"]) == (2, 3)
+    assert (values["refused_probe_h"], values["refused_h"]) == (2, 1)
+    assert values["probe_x"] == 0.1  # 2 against the 20 an hour stood in for a usual
 
 
-def test_fifty_probes_in_an_hour_for_ten_minutes_warns_that_someone_is_probing(door):
-    check = Web()
-    door.lines(*[caddy_line("probe", status=404, ip=f"203.0.113.{n}") for n in range(1, 51)])
-    values = door.read(check)
-    assert raised(check, values, 540) == {}
-    assert raised(check, values, 600) == {"refused_probe_h": 1}
-    assert "50 scanner probes" in next(r for r in check.rules if r.alert == "probe").text.format(
-        **values
-    )
+def test_one_scanner_pass_does_not_warn_but_two_hundred_probes_an_hour_do(door):
+    def standing(count, **ctx):
+        door.lines(*[caddy_line("probe", status=404) for _ in range(count)])
+        return raised(Web(), door.read(**ctx), 600)
+
+    assert standing(60) == {}  # a scanner's routine pass over the usual paths
+    assert standing(199) == {}
+    assert standing(200) == {"probe_x": 1}
+    # a box scanned 100 times an hour as a rule is not told about 200
+    assert standing(200, usual=lambda *_: 100.0) == {}
 
 
-def test_forty_nine_probes_do_not_warn(door):
-    door.lines(*[caddy_line("probe", status=404) for _ in range(49)])
-    assert raised(Web(), door.read(), 6000) == {}
+def test_a_probe_storm_does_not_also_raise_the_refusals_alert(door):
+    door.lines(*[caddy_line("probe", status=404) for _ in range(500)])
+    assert raised(Web(), door.read(), 600) == {"probe_x": 1}
 
 
 def test_five_failed_sign_ins_in_a_day_warn_and_four_do_not(door):
@@ -218,6 +220,7 @@ def test_five_failed_sign_ins_in_a_day_warn_and_four_do_not(door):
     assert values["failed_day"] == 6
     got = raised(check, values, 0)
     assert got == {"failed_day": 1}
+    assert check.rules[-1].text.format(**values) == "6 sign-ins failed today"
     assert raised(check, {"failed_day": 4}, 0) == {}
     (rule,) = [r for r in check.rules if r.metric == "failed_day"]
     assert rule.remind_s == 24 * 3600
