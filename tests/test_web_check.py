@@ -51,6 +51,12 @@ AUTH_LOG = (
 )
 
 
+AUTH_FAILURE = (
+    "203.0.113.9 - 51aa{n:02d} - - [2026/12/19 09:20:11] [AuthFailure] Invalid authentication "
+    "via OAuth2: unauthorized\n"
+)
+
+
 def certificate(path, days):
     """A real certificate that ends in `days` days."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -160,9 +166,64 @@ def test_every_figure_on_a_running_site(door):
     assert set(values) <= set(Web.metrics)
 
 
-def test_refusals_are_not_compared_while_the_usual_is_unknown(door):
-    assert "refused_x" not in door.read()
-    assert "refused_x" not in door.read(usual=lambda *_: None)
+def test_refusals_are_compared_to_a_fixed_usual_while_the_real_one_is_unknown(door):
+    door.lines(*[caddy_line("country") for _ in range(200)])
+    assert door.read()["refused_x"] == 10  # 200 an hour against the 20 an hour stood in
+    assert door.read(usual=lambda *_: None)["refused_x"] == 10
+    assert door.read(usual=lambda *_: 100.0)["refused_x"] == 2  # a learned usual replaces it
+
+
+def test_two_hundred_turned_away_in_an_hour_warns_before_a_usual_is_learned(door):
+    def standing(count, **ctx):
+        door.lines(*[caddy_line("country") for _ in range(count)])
+        return raised(Web(), door.read(**ctx), 600)
+
+    assert standing(199) == {}
+    assert standing(200) == {"refused_x": 1}
+    # once a usual exists, 200 is judged against it: twice a usual of 100 is nothing
+    assert standing(200, usual=lambda *_: 100.0) == {}
+
+
+def test_probes_are_counted_by_their_own_reason_and_kept_out_of_the_refusals(door):
+    door.lines(
+        caddy_line("probe", status=404), caddy_line("probe", status=404), caddy_line("country")
+    )
+    values = door.read()
+    assert (values["refused_probe_h"], values["refused_h"]) == (2, 1)
+    assert values["probe_x"] == 0.1  # 2 against the 20 an hour stood in for a usual
+
+
+def test_one_scanner_pass_does_not_warn_but_two_hundred_probes_an_hour_do(door):
+    def standing(count, **ctx):
+        door.lines(*[caddy_line("probe", status=404) for _ in range(count)])
+        return raised(Web(), door.read(**ctx), 600)
+
+    assert standing(60) == {}  # a scanner's routine pass over the usual paths
+    assert standing(199) == {}
+    assert standing(200) == {"probe_x": 1}
+    # a box scanned 100 times an hour as a rule is not told about 200
+    assert standing(200, usual=lambda *_: 100.0) == {}
+
+
+def test_a_probe_storm_does_not_also_raise_the_refusals_alert(door):
+    door.lines(*[caddy_line("probe", status=404) for _ in range(500)])
+    assert raised(Web(), door.read(), 600) == {"probe_x": 1}
+
+
+def test_five_failed_sign_ins_in_a_day_warn_and_four_do_not(door):
+    check = Web()
+    four = "".join(AUTH_FAILURE.format(n=n) for n in range(4))
+    door.journal = AUTH_LOG + four
+    assert door.read(check)["failed_day"] == 5  # one in AUTH_LOG, four here
+    door.journal = AUTH_LOG + four + AUTH_FAILURE.format(n=9)
+    values = door.read(check)
+    assert values["failed_day"] == 6
+    got = raised(check, values, 0)
+    assert got == {"failed_day": 1}
+    assert check.rules[-1].text.format(**values) == "6 sign-ins failed today"
+    assert raised(check, {"failed_day": 4}, 0) == {}
+    (rule,) = [r for r in check.rules if r.metric == "failed_day"]
+    assert rule.remind_s == 24 * 3600
 
 
 def test_the_addresses_the_domain_has_must_include_the_public_one(door):
@@ -288,7 +349,14 @@ def test_the_busiest_address_is_counted_not_the_total(door):
 def test_every_limit_can_be_moved_in_watching():
     for rule in Web.rules:
         assert rule.warn is not None or rule.critical is not None
-    assert {rule.alert for rule in Web.rules} == {"cert", "dns", "refused", "burst"}
+    assert {rule.alert for rule in Web.rules} == {
+        "cert",
+        "dns",
+        "refused",
+        "burst",
+        "probe",
+        "signin",
+    }
 
 
 # -- the log: missing, garbled, rolled ------------------------------------------------------------
