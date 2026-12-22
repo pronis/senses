@@ -715,9 +715,6 @@ def test_a_disk_that_cannot_be_written_does_not_stop_the_check(told, monkeypatch
         '{"told": [], "unsent": [], "popups": [], "hold": NaN}',
         '{"told": [], "unsent": [], "popups": [], "hold": 1e999}',
         '{"told": [], "unsent": [], "popups": [NaN], "hold": 0}',
-        '{"told": [["a@example.invalid", "Refused", 5000]], "unsent": [], "popups": [], "hold": 0}',
-        '{"told": [], "unsent": [], "popups": [5000], "hold": 0}',
-        '{"told": [], "unsent": [], "popups": [], "hold": 99999}',
         pytest.param("[" * 100000, id="deeply-nested"),
     ],
 )
@@ -726,6 +723,51 @@ def test_state_that_would_silence_or_crash_the_check_is_set_aside(told, text):
     file.write_text(text)
     assert len(told.read(SUCCESS)) == 1  # said at once, not held for ever
     assert file.with_name(file.name + ".bad").exists()
+
+
+def test_a_clock_stepped_back_keeps_the_held_lines_and_the_repeats(told):
+    told.ok = False
+    told.read(SUCCESS)  # held until 1300
+    told.ok = True
+    again = Told(told.door)
+    again.read(SUCCESS + SUCCESS, now=995.0)  # NTP stepped the clock back 5 s
+    assert again.said == []  # still backing off, nothing lost
+    again.read(now=995.0 + 300)
+    assert [row[1] for row in again.said] == ["Signed in at 10:14."]
+    file = told.door.home / ".local/state/pronis/senses/web-signins.json"
+    assert not file.with_name(file.name + ".bad").exists()
+
+
+def test_a_lowered_retry_setting_keeps_a_live_hold(told):
+    told.ok = False
+    told.read(SUCCESS)
+    told.ok = True
+    again = Told(told.door)
+    again.read(SUCCESS, now=1000.0, signin_retry_s=10)
+    assert again.said == []
+    again.read(now=1010.0)
+    assert [row[1] for row in again.said] == ["Signed in at 10:14."]
+
+
+def test_a_clock_stepped_back_two_hours_keeps_state(told):
+    told.read(SUCCESS)
+    again = Told(told.door)
+    assert again.read(SUCCESS * 2, now=1000.0 - 7200) == []  # the repeat is still known
+    file = told.door.home / ".local/state/pronis/senses/web-signins.json"
+    assert not file.with_name(file.name + ".bad").exists()
+
+
+def test_a_cursor_file_that_cannot_be_read_skips_the_pass(told, monkeypatch, caplog):
+    read = Path.read_text
+
+    def refuse(self, *args, **kwargs):
+        if self.name == "web-signins.cursor":
+            raise OSError("Input/output error")
+        return read(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", refuse)
+    assert told.read(SUCCESS) == []
+    assert "Input/output" in caplog.text
 
 
 def test_state_that_cannot_be_set_aside_is_replaced_and_the_lines_go_on(told, caplog):

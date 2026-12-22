@@ -114,14 +114,12 @@ def journal_argv(
     return [*argv, "-n0"] if seed else argv
 
 
-def _shaped(saved: object, now: float, retry_s: float) -> bool:
-    """Whether a saved state has the fields `_tell_sign_ins` reads, each of its type and in range:
-    finite numbers, no time more than a minute ahead, no hold past one retry from now."""
+def _shaped(saved: object) -> bool:
+    """Whether a saved state has the fields `_tell_sign_ins` reads, each of its type and finite.
+    Times are not range-checked: a clock stepped back or a lowered setting makes honest state
+    look odd, so `_kept` clamps them instead."""
     def number(x: object) -> bool:
         return isinstance(x, int | float) and not isinstance(x, bool) and math.isfinite(x)
-
-    def past(x: object) -> bool:
-        return number(x) and x <= now + 60
 
     def rows(key: str, kinds: tuple) -> bool:
         return isinstance(saved[key], list) and all(
@@ -134,12 +132,11 @@ def _shaped(saved: object, now: float, retry_s: float) -> bool:
     return (
         isinstance(saved, dict)
         and all(k in saved for k in ("told", "unsent", "popups", "hold"))
-        and rows("told", (text, text, past))
+        and rows("told", (text, text, number))
         and rows("unsent", (text, text, lambda x: isinstance(x, bool)))
         and isinstance(saved["popups"], list)
-        and all(past(t) for t in saved["popups"])
+        and all(number(t) for t in saved["popups"])
         and number(saved["hold"])
-        and saved["hold"] <= now + retry_s
     )
 
 
@@ -262,9 +259,13 @@ class Web(Check):
             file = state_path("web-signins.json")
             try:
                 saved = json.loads(file.read_text())
-                if not _shaped(saved, now, retry_s):
+                if not _shaped(saved):
                     raise ValueError("wrong shape")
                 self._state |= saved
+                # A clock stepped back, or a lowered retry setting, must not strand held lines.
+                self._state["hold"] = min(saved["hold"], now + retry_s)
+                self._state["told"] = [[w, o, min(t, now)] for w, o, t in saved["told"]]
+                self._state["popups"] = [min(t, now) for t in saved["popups"]]
             except FileNotFoundError:
                 pass
             except (OSError, ValueError, RecursionError):
@@ -300,9 +301,13 @@ class Web(Check):
         except OSError as error:
             log.warning("web sign-ins: the state folder is unusable, pass skipped: %s", error)
             return
-        if cursor.exists() and not CURSOR.match(cursor.read_text(errors="replace")):
-            log.warning("web sign-ins: the cursor file is not a cursor; reading starts afresh")
-            cursor.unlink()
+        try:
+            if cursor.exists() and not CURSOR.match(cursor.read_text(errors="replace")):
+                log.warning("web sign-ins: the cursor file is not a cursor; reading starts afresh")
+                cursor.unlink()
+        except OSError as error:
+            log.warning("web sign-ins: the cursor file is unusable, pass skipped: %s", error)
+            return
         if not cursor.exists():
             # Today's journal holds attempts told long ago: mark its end, tell nothing.
             if output(journal_argv(cursor=cursor, seed=True)) is None:
