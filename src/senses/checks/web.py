@@ -247,9 +247,14 @@ class Web(Check):
 
     def _setting(self, name: str, default: float) -> float:
         try:
-            return float(settings.of(settings.load(settings.path()), "web").get(name, default))
+            value = float(settings.of(settings.load(settings.path()), "web").get(name, default))
         except (settings.SettingsError, TypeError, ValueError):
             return default
+        if not math.isfinite(value):
+            return default
+        if value < 0:  # a negative wait is no wait; a negative window or cap means nothing
+            return 0.0 if name == "signin_retry_s" else default
+        return value
 
     def _kept(self) -> dict:
         """What outlives a restart: the repeats told, the lines not yet sent, the popups of the

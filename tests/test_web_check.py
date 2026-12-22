@@ -757,6 +757,35 @@ def test_a_clock_stepped_back_two_hours_keeps_state(told):
     assert not file.with_name(file.name + ".bad").exists()
 
 
+BAD_NUMBERS = [float("nan"), float("inf"), "nan", "inf", -5]
+
+
+@pytest.mark.parametrize("bad", BAD_NUMBERS, ids=repr)
+def test_a_bad_retry_setting_still_lets_a_held_line_go(told, bad):
+    told.ok = False
+    told.read(SUCCESS, signin_retry_s=bad)
+    told.ok = True
+    again = Told(told.door)  # a restart: the stored hold must load, and end
+    again.read(None, now=1000.0 + 300)
+    assert [row[1] for row in again.said] == ["Signed in at 10:14."]
+    file = told.door.home / ".local/state/pronis/senses/web-signins.json"
+    assert not file.with_name(file.name + ".bad").exists()
+
+
+@pytest.mark.parametrize("bad", BAD_NUMBERS, ids=repr)
+def test_a_bad_repeat_setting_falls_back_to_ten_minutes(told, bad):
+    told.read(SUCCESS, signin_repeat_s=bad)
+    assert len(told.read(SUCCESS * 2, now=1500.0)) == 1  # inside ten minutes: once
+    assert len(told.read(SUCCESS * 3, now=1700.0)) == 2  # past them: again
+
+
+@pytest.mark.parametrize("bad", BAD_NUMBERS, ids=repr)
+def test_a_bad_popup_cap_setting_falls_back_to_ten(told, bad):
+    many = "".join(REFUSED.replace(TEST_MAIL, f"p{n}@example.invalid") for n in range(12))
+    said = told.read(many, signin_popups_per_hour=bad)
+    assert [row[2] for row in said] == [False] * 10 + [True] * 2
+
+
 def test_a_cursor_file_that_cannot_be_read_skips_the_pass(told, monkeypatch, caplog):
     read = Path.read_text
 
