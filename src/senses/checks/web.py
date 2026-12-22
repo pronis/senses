@@ -409,7 +409,10 @@ def days_left(crt: Path, now: float | None = None) -> float | None:
     """Days until a PEM certificate's notAfter, or None when the file cannot be read as one."""
     try:
         pem = crt.read_text()
-        blob = ssl.PEM_cert_to_DER_cert(pem[pem.index("-----BEGIN CERTIFICATE-----") :])
+        # Caddy's .crt carries the issuer chain after the site's own certificate: read the first.
+        first = pem[pem.index("-----BEGIN CERTIFICATE-----") :]
+        end = "-----END CERTIFICATE-----"
+        blob = ssl.PEM_cert_to_DER_cert(first[: first.index(end) + len(end)])
         _, begin, end = _items(blob, 0, len(blob))[0]  # Certificate
         _, begin, end = _items(blob, begin, end)[0]  # its TBSCertificate
         body = _items(blob, begin, end)

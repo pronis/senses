@@ -298,6 +298,14 @@ def test_expiry_is_read_from_both_kinds_of_date(tmp_path):
     assert 365 * 40 - 0.1 < far <= 365 * 40
 
 
+def test_a_chain_file_is_read_by_its_first_certificate(tmp_path):
+    """Caddy writes the site's certificate followed by the issuer chain in one .crt."""
+    leaf = certificate(tmp_path / "leaf.crt", 20).read_text()
+    issuer = certificate(tmp_path / "issuer.crt", 365 * 5).read_text()
+    (tmp_path / "chain.crt").write_text(leaf + issuer + issuer)
+    assert 19.9 < web.days_left(tmp_path / "chain.crt") <= 20
+
+
 def test_a_file_that_is_no_certificate_gives_no_days(tmp_path, door):
     cut = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"
     (tmp_path / "bad.crt").write_text(cut)
