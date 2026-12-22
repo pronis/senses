@@ -112,6 +112,30 @@ def journal_argv(
     return [*argv, "-n0"] if seed else argv
 
 
+def _shaped(saved: object) -> bool:
+    """Whether a saved state has the fields `_tell_sign_ins` reads, each of its type."""
+    def number(x: object) -> bool:
+        return isinstance(x, int | float) and not isinstance(x, bool)
+
+    def rows(key: str, kinds: tuple) -> bool:
+        return isinstance(saved[key], list) and all(
+            isinstance(r, list) and len(r) == len(kinds)
+            and all(k(v) for k, v in zip(kinds, r, strict=True))
+            for r in saved[key]
+        )  # fmt: skip
+
+    text = lambda x: isinstance(x, str)  # noqa: E731
+    return (
+        isinstance(saved, dict)
+        and all(k in saved for k in ("told", "unsent", "popups", "hold"))
+        and rows("told", (text, text, number))
+        and rows("unsent", (text, text, lambda x: isinstance(x, bool)))
+        and isinstance(saved["popups"], list)
+        and all(number(t) for t in saved["popups"])
+        and number(saved["hold"])
+    )
+
+
 def _words(what: str, at: str) -> str:
     if what == "Signed in":
         return f"Signed in at {at}."
@@ -228,22 +252,28 @@ class Web(Check):
         last hour and when the sender may be tried again."""
         if self._state is None:
             self._state = {"told": [], "unsent": [], "popups": [], "hold": 0.0}
+            file = state_path("web-signins.json")
             try:
-                saved = json.loads(state_path("web-signins.json").read_text())
-                self._state |= {k: saved[k] for k in self._state if k in saved}
+                saved = json.loads(file.read_text())
+                if not _shaped(saved):
+                    raise ValueError("wrong shape")
+                self._state |= saved
             except FileNotFoundError:
                 pass
-            except (OSError, ValueError, TypeError, AttributeError):
+            except (OSError, ValueError):
                 log.warning("web sign-ins: the saved state is unreadable and was set aside")
-                state_path("web-signins.json").replace(state_path("web-signins.json.bad"))
+                file.replace(file.with_name(file.name + ".bad"))
         return self._state
 
     def _keep(self) -> None:
         file = state_path("web-signins.json")
-        file.parent.mkdir(parents=True, exist_ok=True)
         temp = file.with_name(file.name + ".tmp")
-        temp.write_text(json.dumps(self._state))
-        temp.replace(file)
+        try:
+            file.parent.mkdir(parents=True, exist_ok=True)
+            temp.write_text(json.dumps(self._state))
+            temp.replace(file)
+        except OSError as error:
+            log.warning("web sign-ins: the state could not be saved: %s", error)
 
     def _tell_sign_ins(self, say: Callable[..., bool]) -> None:
         """One Activity line per sign-in attempt that names an address, read off the proxy's

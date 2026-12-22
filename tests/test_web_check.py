@@ -676,6 +676,39 @@ def test_a_sender_that_refuses_is_asked_once_a_pass_and_then_left_alone_for_a_wh
     assert len(told.said) == 1 + 6  # everything held is told once it works again
 
 
+@pytest.mark.parametrize(
+    "saved",
+    [
+        {"told": 5},
+        {"popups": "x"},
+        {"unsent": {"a": 1}},
+        {"hold": "later"},
+        {"told": [["only-two", "x"]]},
+        {"unsent": [["title", "body"]]},
+        {"popups": [None]},
+        [1, 2],
+    ],
+)
+def test_saved_state_of_the_wrong_shape_is_set_aside_and_the_lines_go_on(told, saved):
+    file = told.door.home / ".local/state/pronis/senses/web-signins.json"
+    file.write_text(json.dumps(saved))
+    assert len(told.read(SUCCESS)) == 1
+    assert file.with_name(file.name + ".bad").exists()
+
+
+def test_a_disk_that_cannot_be_written_does_not_stop_the_check(told, monkeypatch, caplog):
+    write = Path.write_text
+
+    def refuse(self, *args, **kwargs):
+        if self.name == "web-signins.json.tmp":
+            raise OSError("No space left on device")
+        return write(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", refuse)
+    assert len(told.read(SUCCESS)) == 1  # said, though not kept
+    assert "No space" in caplog.text
+
+
 def test_a_row_held_for_a_dead_cockpit_survives_a_restart_of_the_check(told):
     told.ok = False
     told.read(SUCCESS)
