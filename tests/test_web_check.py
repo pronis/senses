@@ -483,7 +483,8 @@ def test_a_failed_sign_in_logged_on_two_lines_counts_once(door):
     CSRF cookie: two AuthFailure lines, one failed attempt (lines as it wrote them 2026-12-22)."""
     pair = (
         "127.0.0.1 - 0f1e - - [2026/12/22 10:19:15] [AuthFailure] CSRF cookie _oauth2_proxy_csrf "
-        "was found in OAuth callback, but it is not the expected one (_oauth2_proxy_C062q0dP_csrf).\n"
+        "was found in OAuth callback, but it is not the expected one "
+        "(_oauth2_proxy_C062q0dP_csrf).\n"
         "127.0.0.1 - 0f1e - - [2026/12/22 10:19:15] [AuthFailure] Invalid authentication via "
         "OAuth2: unable to obtain CSRF cookie: CSRF cookie with name "
         "'_oauth2_proxy_C062q0dP_csrf' was not found\n"
