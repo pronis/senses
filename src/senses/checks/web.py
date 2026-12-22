@@ -8,21 +8,29 @@ email never leaves this module.
 
 from __future__ import annotations
 
+import contextlib
 import gzip
 import json
+import logging
+import math
 import os
 import re
 import socket
 import ssl
+import time
 import urllib.error
 import urllib.request
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 
+from senses import settings
 from senses.checks import Check, Context, Every, Metric, Reading, Rule, output
 from senses.checks.services import units
+from senses.state import state_path
+
+log = logging.getLogger("senses.checks.web")
 
 UNITS = ("pronis-web.service", "pronis-web-auth.service")
 #: Cloudflare, the outside party the network checks already use, says which address it sees.
@@ -45,6 +53,100 @@ SIGN_IN = re.compile(
     r"\[(AuthSuccess|AuthFailure)\] (?!Invalid authorization via session)",
     re.M,
 )
+#: One attempt as oauth2-proxy's auth log writes it, `who` being the address or `-`.
+ATTEMPT = re.compile(
+    r"^\S+ - \S* - (?P<who>\S+) \[\d{4}/\d\d/\d\d (?P<at>\d\d:\d\d):\d\d\] "
+    r"\[(?P<tag>AuthSuccess|AuthFailure)\] (?P<text>.*)$",
+    re.M,
+)
+#: An address as shown: printable characters only, so a name cannot carry an escape sequence or
+#: reorder the line (bidirectional controls) in a notification.
+MAIL = re.compile(
+    r"[^\s@\x00-\x1f\x7f-\x9f\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]{1,64}"
+    r"@[A-Za-z0-9.-]{1,255}"
+)
+#: A cursor as journalctl writes it to --cursor-file: `s=<id>;i=<n>;b=...`.
+CURSOR = re.compile(r"s=[0-9a-f]+;i=[0-9a-f]+;")
+#: What a failed sign-in says, in the words Activity shows. A reason not listed is not copied:
+#: the proxy's own text can hold codes and state.
+WHY = (("CSRF token mismatch", "the sign-in page was reopened or timed out"),)
+REPEAT_S = 600.0
+POPUPS_PER_HOUR = 10
+#: After the sender refuses a line, none is sent for this long.
+RETRY_S = 300.0
+#: Lines that could not be sent are kept for the next pass, up to this many.
+KEEP_UNSENT = 50
+
+
+def attempts(journal: str) -> list[tuple[str, str, str]]:
+    """(address, minute, what happened) for each sign-in attempt that names an address. A
+    refusal is `Refused at 10:14: not on the Sharing list.`; nothing of the proxy's session or
+    token text is carried over, and a line without an address is left to the daily count."""
+    found = []
+    for line in ATTEMPT.finditer(journal):
+        who, at, text = line["who"], line["at"], line["text"]
+        if not MAIL.fullmatch(who) or text.startswith("Invalid authorization via session"):
+            continue
+        if line["tag"] == "AuthSuccess":
+            found.append((who, at, "Signed in"))
+        elif text.endswith("Invalid authentication via OAuth2: unauthorized"):
+            # oauth2-proxy logs this word when the address is not allowed or the provider's
+            # own check (groups) says no; with Google and a list of addresses, the former.
+            found.append((who, at, "Refused"))
+        else:
+            why = next((words for needle, words in WHY if needle in text), "")
+            found.append((who, at, f"Sign-in failed|{why}"))
+    return found
+
+
+def journal_argv(
+    cursor: Path | None = None, since: int | None = None, seed: bool = False
+) -> list[str]:
+    """The proxy's journal. journalctl takes one of --since and --cursor-file, never both; `seed`
+    reads nothing and leaves the cursor at the end of the journal."""
+    if cursor is not None and since is not None:
+        raise ValueError("journalctl takes one of --since and --cursor-file")
+    argv = ["journalctl", "--user", "-u", UNITS[1], "-o", "cat", "--no-pager", "-q"]
+    if cursor is not None:
+        argv.append(f"--cursor-file={cursor}")
+    if since is not None:
+        argv.append(f"--since=@{since}")
+    return [*argv, "-n0"] if seed else argv
+
+
+def _shaped(saved: object) -> bool:
+    """Whether a saved state has the fields `_tell_sign_ins` reads, each of its type and finite.
+    Times are not range-checked: a clock stepped back or a lowered setting makes honest state
+    look odd, so `_tell_sign_ins` clamps them each pass instead."""
+    def number(x: object) -> bool:
+        return isinstance(x, int | float) and not isinstance(x, bool) and math.isfinite(x)
+
+    def rows(key: str, kinds: tuple) -> bool:
+        return isinstance(saved[key], list) and all(
+            isinstance(r, list) and len(r) == len(kinds)
+            and all(k(v) for k, v in zip(kinds, r, strict=True))
+            for r in saved[key]
+        )  # fmt: skip
+
+    text = lambda x: isinstance(x, str)  # noqa: E731
+    return (
+        isinstance(saved, dict)
+        and all(k in saved for k in ("told", "unsent", "popups", "hold"))
+        and rows("told", (text, text, number))
+        and rows("unsent", (text, text, lambda x: isinstance(x, bool)))
+        and isinstance(saved["popups"], list)
+        and all(number(t) for t in saved["popups"])
+        and number(saved["hold"])
+    )
+
+
+def _words(what: str, at: str) -> str:
+    if what == "Signed in":
+        return f"Signed in at {at}."
+    if what == "Refused":
+        return f"Refused at {at}: not let in, most likely not on the Sharing list."
+    why = what.partition("|")[2]
+    return f"Sign-in failed at {at}: {why}." if why else f"Sign-in failed at {at}."
 
 
 class Web(Check):
@@ -112,6 +214,8 @@ class Web(Check):
         # getaddrinfo takes no timeout: a resolver that hangs holds up one pass in five minutes
         self._domain = ""
         self._found_at = Every(300, lambda: addresses(self._domain))
+        self._now = time.time
+        self._state: dict | None = None
 
     def read(self, ctx: Context) -> Iterable[Reading]:
         site = _site()
@@ -137,7 +241,108 @@ class Web(Check):
         values |= self._refusals(ctx)
         if (counted := self._signins()) is not None:
             values |= counted
+        if ctx.say is not None:
+            self._tell_sign_ins(ctx.say)
         return [Reading(values)]
+
+    def _setting(self, name: str, default: float) -> float:
+        try:
+            value = float(settings.of(settings.load(settings.path()), "web").get(name, default))
+        except (settings.SettingsError, TypeError, ValueError, OverflowError):
+            return default
+        if not math.isfinite(value):
+            return default
+        if value < 0:  # a negative wait is no wait; a negative window or cap means nothing
+            return 0.0 if name == "signin_retry_s" else default
+        return value
+
+    def _kept(self) -> dict:
+        """What outlives a restart: the repeats told, the lines not yet sent, the popups of the
+        last hour and when the sender may be tried again."""
+        if self._state is None:
+            self._state = {"told": [], "unsent": [], "popups": [], "hold": 0.0}
+            file = state_path("web-signins.json")
+            try:
+                saved = json.loads(file.read_text())
+                if not _shaped(saved):
+                    raise ValueError("wrong shape")
+                self._state |= saved
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError, RecursionError):
+                log.warning("web sign-ins: the saved state is unreadable and was set aside")
+                try:
+                    file.replace(file.with_name(file.name + ".bad"))
+                except OSError as error:
+                    log.warning("web sign-ins: it could not be set aside, starts empty: %s", error)
+        return self._state
+
+    def _keep(self) -> None:
+        file = state_path("web-signins.json")
+        temp = file.with_name(file.name + ".tmp")
+        try:
+            file.parent.mkdir(parents=True, exist_ok=True)
+            temp.write_text(json.dumps(self._state))
+            temp.replace(file)
+        except OSError as error:
+            log.warning("web sign-ins: the state could not be saved: %s", error)
+            with contextlib.suppress(OSError):
+                temp.unlink(missing_ok=True)
+
+    def _tell_sign_ins(self, say: Callable[..., bool]) -> None:
+        """One Activity line per sign-in attempt that names an address, read off the proxy's
+        journal past a cursor that outlives a restart. A refusal or a failure is a popup, a
+        sign-in is a quiet row; the same address and outcome inside the repeat window is told
+        once, so a session renewing does not repeat itself. Popups are capped per hour across
+        all addresses, the rest being quiet rows, so a scan cannot bury the desktop."""
+        now = self._now()
+        cursor = state_path("web-signins.cursor")
+        try:
+            cursor.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            log.warning("web sign-ins: the state folder is unusable, pass skipped: %s", error)
+            return
+        try:
+            if cursor.exists() and not CURSOR.match(cursor.read_text(errors="replace")):
+                log.warning("web sign-ins: the cursor file is not a cursor; reading starts afresh")
+                cursor.unlink()
+        except OSError as error:
+            log.warning("web sign-ins: the cursor file is unusable, pass skipped: %s", error)
+            return
+        if not cursor.exists():
+            # Today's journal holds attempts told long ago: mark its end, tell nothing.
+            if output(journal_argv(cursor=cursor, seed=True)) is None:
+                log.warning("web sign-ins: the journal could not be marked; trying again")
+            return
+        retry = self._setting("signin_retry_s", RETRY_S)
+        state = self._kept()
+        # A clock stepped back, or a lowered retry setting, must not strand held lines.
+        state["hold"] = min(state["hold"], now + retry)
+        state["told"] = [[w, o, min(t, now)] for w, o, t in state["told"]]
+        state["popups"] = [min(t, now) for t in state["popups"]]
+        window = self._setting("signin_repeat_s", REPEAT_S)
+        cap = self._setting("signin_popups_per_hour", POPUPS_PER_HOUR)
+        journal = output(journal_argv(cursor=cursor))
+        state["told"] = [t for t in state["told"] if now - t[2] < window]
+        state["popups"] = [t for t in state["popups"] if now - t < 3600]
+        for who, at, what in attempts(journal or ""):
+            if any(t[:2] == [who, what] for t in state["told"]):
+                continue
+            state["told"].append([who, what, now])
+            quiet = what == "Signed in" or len(state["popups"]) >= cap
+            if not quiet:
+                state["popups"].append(now)
+            state["unsent"].append([f"Web sign-in: {who}", _words(what, at), quiet])
+        del state["unsent"][:-KEEP_UNSENT]
+        # shortcut: held lines wait in this file only; a box wiped between passes loses them
+        if now >= state["hold"]:
+            while state["unsent"]:
+                title, body, quiet = state["unsent"][0]
+                if not say(title, body, quiet=quiet):
+                    state["hold"] = now + retry
+                    break
+                del state["unsent"][0]
+        self._keep()
 
     @staticmethod
     def _certificate(domain: str, caddy: dict[str, str]) -> dict[str, float]:

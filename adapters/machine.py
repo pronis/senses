@@ -274,6 +274,23 @@ def notice(program: tuple[str, ...], alert: Mapping[str, Any]) -> bool:
     return done.returncode == 0
 
 
+def say(program: tuple[str, ...], title: str, body: str, quiet: bool = False) -> bool:
+    """One line a check tells by itself (someone signing in), through the same sender as an
+    alert. `quiet` leaves it at its Activity row, with no popup. Whether it went out decides if
+    the check tries again."""
+    argv = [*program, f"--title={title}", f"--body={body}", "--urgency=normal"]
+    if quiet:
+        argv.append("--quiet")
+    try:
+        done = subprocess.run(argv, capture_output=True, text=True, timeout=NOTICE_TIMEOUT_S)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        log.warning("line not sent: %s", exc)
+        return False
+    if done.returncode:
+        log.warning("line not sent: %s", done.stderr.strip()[-300:])
+    return done.returncode == 0
+
+
 class Health:
     """The checks' runner, opened when it can be and never in the way of the vitals: a fault
     in it is logged and tried again, and the poll goes on."""
@@ -294,7 +311,8 @@ class Health:
         program = self._config.notify
         runner = partial(Runner, [*checks.core(), *checks.added(self._config.checks)],
                          settings_file=Path(self._config.settings_path),
-                         notify=partial(notice, program) if program else None)  # fmt: skip
+                         notify=partial(notice, program) if program else None,
+                         say=partial(say, program) if program else None)  # fmt: skip
         try:
             opened = runner(history=History(self._config.health_path))
             self._adrift = False

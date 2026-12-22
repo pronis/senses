@@ -102,6 +102,10 @@ class Context:
     #: Seconds since the computer started, time asleep left out: they only move forward, for a
     #: check that measures how long.
     now: float = 0.0
+    #: `say(title, body, quiet=False)` puts one line in the cockpit's Activity panel and says
+    #: whether it went out; None where the runner has no sender. For a check that tells a
+    #: happening (someone signing in), as the alerts tell a condition.
+    say: Callable[..., bool] | None = None
 
 
 class Check:

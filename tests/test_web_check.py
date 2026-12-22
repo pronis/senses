@@ -5,8 +5,10 @@ auth log and a real certificate (made with openssl) come."""
 import gzip
 import json
 import os
+import shutil
 import subprocess
 import time
+from pathlib import Path
 
 import pytest
 from test_network_checks import raised
@@ -110,7 +112,7 @@ def door(home, monkeypatch):
     def fake(argv, timeout_s=8.0):
         if argv[0] == "systemctl":
             return d.shown
-        return d.journal if argv[0] == "journalctl" else None
+        return journalctl(d, argv) if argv[0] == "journalctl" else None
 
     monkeypatch.setattr(web, "output", fake)
     monkeypatch.setattr(web, "addresses", lambda domain: d.found)
@@ -118,6 +120,31 @@ def door(home, monkeypatch):
     d.cert(40)
     d.lines(caddy_line("country"))
     return d
+
+
+def journalctl(door, argv):
+    """What journalctl 259 does with the arguments the check passes, for the parts it uses: it
+    refuses `--since` beside `--cursor-file` (exit 1, so None), a cursor file that is not a
+    cursor, `-n0` reads nothing but leaves the cursor at the last entry, and a cursor file is
+    read from and written to. The cursor here is `i=<lines read, hex>`."""
+    if door.journal is None:
+        return None
+    lines = door.journal.splitlines(keepends=True)
+    given = [a.split("=")[0] for a in argv if a.startswith("--")]
+    if "--since" in given and "--cursor-file" in given:
+        return None
+    file = next((Path(a.split("=", 1)[1]) for a in argv if a.startswith("--cursor-file=")), None)
+    if file is None:
+        return "".join(lines)
+    start = 0
+    if file.exists():
+        text = file.read_text()
+        if not text.startswith("s=") or "i=" not in text:
+            return None
+        start = int(text.split("i=")[1].split(";")[0], 16)
+    shown = [] if "-n0" in argv else lines[start:]
+    file.write_text(f"s=00;i={len(lines):x};b=00\n")
+    return "".join(shown)
 
 
 def only_values(check, ctx):
@@ -465,3 +492,388 @@ def test_no_address_or_email_is_in_any_figure_alert_text_or_history(door):
     for text in texts:
         assert FRIEND_IP not in text and "203.0.113" not in text
         assert "friend" not in text and "example.org" not in text.replace(DOMAIN, "")
+
+
+# -- who signed in, told in Activity ------------------------------------------------------------
+
+TEST_MAIL = "test-harness@example.invalid"
+
+
+def auth_line(tag, text, mail=TEST_MAIL, at="2026/12/22 10:14:53"):
+    """One line as the proxy's auth log writes it: `<client> - <id> - <user> [<time>] [<tag>] ...`;
+    an address the sign-in did not name is `-`."""
+    return f"127.0.0.1 - 4b1d3e0a-7c2e-4f00-9a61-0d3c5e7b1a22 - {mail} [{at}] [{tag}] {text}\n"
+
+
+SUCCESS = auth_line(
+    "AuthSuccess",
+    f"Authenticated via OAuth2: Session{{email:{TEST_MAIL} user:109629917220171436260 "
+    "PreferredUsername: token:true id_token:true created:2026-12-22 09:22:39.37 +0100 CET "
+    "expires:2026-12-22 10:22:37.37 +0100 CET refresh_token:false}",
+)
+REFUSED = auth_line("AuthFailure", "Invalid authentication via OAuth2: unauthorized")
+CSRF = auth_line(
+    "AuthFailure", "Invalid authentication via OAuth2: CSRF token mismatch, potential attack"
+)
+NO_ADDRESS = auth_line(
+    "AuthFailure",
+    "Invalid authentication via OAuth2: unable to obtain CSRF cookie: CSRF cookie with name "
+    "'_oauth2_proxy_C062q0dP_csrf' was not found",
+    mail="-",
+)
+SESSION_CUT = auth_line(
+    "AuthFailure", "Invalid authorization via session (unauthorized): removing session Session{}"
+)
+
+
+class Told:
+    """What the check says in Activity."""
+
+    def __init__(self, door, seeded=True):
+        self.door, self.said, self.ok, self.check = door, [], True, Web()
+        door.journal = ""
+        if seeded:
+            self.read("")  # the first look, which only marks where the journal ends
+
+    def say(self, title, body, quiet=False):
+        self.said.append((title, body, quiet))
+        return self.ok
+
+    def read(self, journal=None, now=1000.0, **settings):
+        """One pass at `now`; `journal` is all of the journal so far."""
+        if journal is not None:
+            self.door.journal = journal
+        if settings:
+            (self.door.home / ".config/pronis/senses.json").write_text(
+                json.dumps({"checks": {"web": settings}})
+            )
+        self.check._now = lambda: now
+        self.door.read(self.check, say=self.say)
+        return self.said
+
+
+@pytest.fixture
+def told(door, home):
+    door.home = home
+    return Told(door)
+
+
+@pytest.fixture
+def first(door, home):
+    door.home = home
+    return Told(door, seeded=False)
+
+
+def test_a_signed_in_address_is_one_quiet_row_with_its_email(told):
+    said = told.read(SUCCESS)
+    assert said == [(f"Web sign-in: {TEST_MAIL}", "Signed in at 10:14.", True)]
+
+
+def test_a_refusal_is_a_popup_that_does_not_claim_more_than_the_proxy_says(told):
+    ((title, body, quiet),) = told.read(REFUSED)
+    assert title == f"Web sign-in: {TEST_MAIL}"
+    assert body == "Refused at 10:14: not let in, most likely not on the Sharing list."
+    assert quiet is False
+
+
+def test_a_failed_sign_in_says_why_in_words_and_never_in_the_proxys_own(told):
+    ((_, body, quiet),) = told.read(CSRF)
+    assert body == "Sign-in failed at 10:14: the sign-in page was reopened or timed out."
+    assert quiet is False
+    assert "CSRF" not in body
+
+
+def test_an_unknown_reason_is_not_copied(told):
+    line = auth_line("AuthFailure", "Invalid authentication via OAuth2: code=4/0AfJoh state=abc")
+    ((_, body, _),) = told.read(line)
+    assert body == "Sign-in failed at 10:14."
+
+
+def test_no_token_or_session_text_reaches_a_row(told):
+    told.read(SUCCESS + REFUSED + CSRF)
+    text = " ".join(" ".join(map(str, row)) for row in told.said)
+    for secret in ("109629917220171436260", "4b1d3e0a", "token:", "expires", "Session{"):
+        assert secret not in text
+
+
+def test_lines_naming_no_address_and_a_session_cut_say_nothing(told):
+    assert told.read(NO_ADDRESS + SESSION_CUT + "2026/12/22 10:00:00 oauthproxy.go: other\n") == []
+
+
+@pytest.mark.parametrize(
+    "who", ["a\x1b[2Jb@example.invalid", "a\u202eb@example.invalid", "a\x00b@example.invalid"]
+)
+def test_an_address_with_control_or_direction_characters_is_not_shown(told, who):
+    line = auth_line("AuthFailure", "Invalid authentication via OAuth2: unauthorized", who)
+    assert told.read(line) == []
+
+
+def test_the_same_address_and_outcome_within_ten_minutes_is_told_once(told):
+    told.read(SUCCESS)
+    assert len(told.read(SUCCESS * 2, now=1000.0 + 599)) == 1
+    assert len(told.read(SUCCESS * 3, now=1000.0 + 601)) == 2
+
+
+def test_another_outcome_or_address_is_not_a_repeat(told):
+    told.read(SUCCESS + REFUSED)
+    other = SUCCESS.replace(TEST_MAIL, "other-harness@example.invalid")
+    assert len(told.read(SUCCESS + REFUSED + other)) == 3
+
+
+def test_the_repeat_window_is_a_setting(told):
+    told.read(SUCCESS, signin_repeat_s=60)
+    assert len(told.read(SUCCESS * 2, now=1000.0 + 61)) == 2
+
+
+def test_the_first_look_does_not_replay_the_journal_and_the_next_reads_only_what_is_new(first):
+    """Journalctl refuses --since beside --cursor-file, and today's journal holds many attempts."""
+    history = SUCCESS + REFUSED + CSRF
+    assert first.read(history) == []
+    assert (first.door.home / ".local/state/pronis/senses/web-signins.cursor").exists()
+    other = REFUSED.replace(TEST_MAIL, "later-harness@example.invalid")
+    said = first.read(history + other, now=1100.0)
+    assert [row[0] for row in said] == ["Web sign-in: later-harness@example.invalid"]
+    assert first.read(history + other, now=1200.0) == said  # nothing is read twice
+
+
+def test_a_cursor_file_that_is_not_a_cursor_is_replaced_and_said(told, caplog):
+    told.read(SUCCESS)
+    cursor = told.door.home / ".local/state/pronis/senses/web-signins.cursor"
+    cursor.write_text("Failed to seek\n")
+    other = REFUSED.replace(TEST_MAIL, "later-harness@example.invalid")
+    assert len(told.read(SUCCESS + other, now=1100.0)) == 1  # reseeded: `other` is not replayed
+    assert "cursor" in caplog.text
+    mail = "x@example.invalid"
+    said = told.read(SUCCESS + other + CSRF.replace(TEST_MAIL, mail), now=1200.0)
+    assert [row[0] for row in said][1:] == [f"Web sign-in: {mail}"]
+
+
+def test_a_journal_that_cannot_be_read_says_nothing_and_loses_nothing(told):
+    told.read(SUCCESS)
+    told.door.journal = None
+    before = len(told.said)
+    assert len(told.read(journal=None, now=1100.0)) == before
+    assert (told.door.home / ".local/state/pronis/senses/web-signins.cursor").exists()
+
+
+def test_a_box_with_nothing_to_say_to_makes_no_journal_call(first):
+    first.door.journal = SUCCESS
+    first.check._now = lambda: 1000.0
+    first.door.read(first.check)  # no `say`: a runner that has no sender
+    assert first.said == []
+    assert not (first.door.home / ".local/state/pronis/senses/web-signins.cursor").exists()
+
+
+def test_a_sender_that_refuses_is_asked_once_a_pass_and_then_left_alone_for_a_while(told):
+    told.ok = False  # an older notify.py that does not know --quiet answers every call with 2
+    many = SUCCESS + "".join(SUCCESS.replace(TEST_MAIL, f"p{n}@example.invalid") for n in range(5))
+    told.read(many)
+    assert len(told.said) == 1
+    told.read(now=1030.0)
+    assert len(told.said) == 1  # backing off: no call at all
+    told.ok = True
+    told.read(now=1000.0 + 3600)
+    assert len(told.said) == 1 + 6  # everything held is told once it works again
+
+
+@pytest.mark.parametrize(
+    "saved",
+    [
+        {"told": 5},
+        {"popups": "x"},
+        {"unsent": {"a": 1}},
+        {"hold": "later"},
+        {"told": [["only-two", "x"]]},
+        {"unsent": [["title", "body"]]},
+        {"popups": [None]},
+        [1, 2],
+    ],
+)
+def test_saved_state_of_the_wrong_shape_is_set_aside_and_the_lines_go_on(told, saved):
+    file = told.door.home / ".local/state/pronis/senses/web-signins.json"
+    file.write_text(json.dumps(saved))
+    assert len(told.read(SUCCESS)) == 1
+    assert file.with_name(file.name + ".bad").exists()
+
+
+def test_a_disk_that_cannot_be_written_does_not_stop_the_check(told, monkeypatch, caplog):
+    write = Path.write_text
+
+    def refuse(self, *args, **kwargs):
+        if self.name == "web-signins.json.tmp":
+            raise OSError("No space left on device")
+        return write(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", refuse)
+    assert len(told.read(SUCCESS)) == 1  # said, though not kept
+    assert "No space" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"told": [], "unsent": [], "popups": [], "hold": NaN}',
+        '{"told": [], "unsent": [], "popups": [], "hold": 1e999}',
+        '{"told": [], "unsent": [], "popups": [NaN], "hold": 0}',
+        pytest.param("[" * 100000, id="deeply-nested"),
+    ],
+)
+def test_state_that_would_silence_or_crash_the_check_is_set_aside(told, text):
+    file = told.door.home / ".local/state/pronis/senses/web-signins.json"
+    file.write_text(text)
+    assert len(told.read(SUCCESS)) == 1  # said at once, not held for ever
+    assert file.with_name(file.name + ".bad").exists()
+
+
+def test_a_clock_stepped_back_keeps_the_held_lines_and_the_repeats(told):
+    told.ok = False
+    told.read(SUCCESS)  # held until 1300
+    told.ok = True
+    again = Told(told.door)
+    again.read(SUCCESS + SUCCESS, now=995.0)  # NTP stepped the clock back 5 s
+    assert again.said == []  # still backing off, nothing lost
+    again.read(now=995.0 + 300)
+    assert [row[1] for row in again.said] == ["Signed in at 10:14."]
+    file = told.door.home / ".local/state/pronis/senses/web-signins.json"
+    assert not file.with_name(file.name + ".bad").exists()
+
+
+def test_a_lowered_retry_setting_keeps_a_live_hold(told):
+    told.ok = False
+    told.read(SUCCESS)
+    told.ok = True
+    again = Told(told.door)
+    again.read(SUCCESS, now=1000.0, signin_retry_s=10)
+    assert again.said == []
+    again.read(now=1010.0)
+    assert [row[1] for row in again.said] == ["Signed in at 10:14."]
+
+
+def test_a_clock_stepped_back_two_hours_keeps_state(told):
+    told.read(SUCCESS)
+    again = Told(told.door)
+    assert again.read(SUCCESS * 2, now=1000.0 - 7200) == []  # the repeat is still known
+    file = told.door.home / ".local/state/pronis/senses/web-signins.json"
+    assert not file.with_name(file.name + ".bad").exists()
+
+
+BAD_NUMBERS = [float("nan"), float("inf"), "nan", "inf", -5, 10**400]
+
+
+@pytest.mark.parametrize("bad", BAD_NUMBERS, ids=lambda v: repr(v)[:12])
+def test_a_bad_retry_setting_still_lets_a_held_line_go(told, bad):
+    told.ok = False
+    told.read(SUCCESS, signin_retry_s=bad)
+    told.ok = True
+    again = Told(told.door)  # a restart: the stored hold must load, and end
+    again.read(None, now=1000.0 + 300)
+    assert [row[1] for row in again.said] == ["Signed in at 10:14."]
+    file = told.door.home / ".local/state/pronis/senses/web-signins.json"
+    assert not file.with_name(file.name + ".bad").exists()
+
+
+@pytest.mark.parametrize("bad", BAD_NUMBERS, ids=lambda v: repr(v)[:12])
+def test_a_bad_repeat_setting_falls_back_to_ten_minutes(told, bad):
+    told.read(SUCCESS, signin_repeat_s=bad)
+    assert len(told.read(SUCCESS * 2, now=1500.0)) == 1  # inside ten minutes: once
+    assert len(told.read(SUCCESS * 3, now=1700.0)) == 2  # past them: again
+
+
+@pytest.mark.parametrize("bad", BAD_NUMBERS, ids=lambda v: repr(v)[:12])
+def test_a_bad_popup_cap_setting_falls_back_to_ten(told, bad):
+    many = "".join(REFUSED.replace(TEST_MAIL, f"p{n}@example.invalid") for n in range(12))
+    said = told.read(many, signin_popups_per_hour=bad)
+    assert [row[2] for row in said] == [False] * 10 + [True] * 2
+
+
+def test_a_cursor_file_that_cannot_be_read_skips_the_pass(told, monkeypatch, caplog):
+    read = Path.read_text
+
+    def refuse(self, *args, **kwargs):
+        if self.name == "web-signins.cursor":
+            raise OSError("Input/output error")
+        return read(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", refuse)
+    assert told.read(SUCCESS) == []
+    assert "Input/output" in caplog.text
+
+
+def test_state_that_cannot_be_set_aside_is_replaced_and_the_lines_go_on(told, caplog):
+    file = told.door.home / ".local/state/pronis/senses/web-signins.json"
+    file.write_text("not json")
+    file.with_name(file.name + ".bad").mkdir()  # the rename onto a directory fails
+    assert len(told.read(SUCCESS)) == 1
+    assert "web sign-ins" in caplog.text
+
+
+def test_a_failed_save_leaves_no_temp_file(told, monkeypatch):
+    write = Path.write_text
+
+    def half(self, *args, **kwargs):
+        if self.name == "web-signins.json.tmp":
+            write(self, "{")
+            raise OSError("No space left on device")
+        return write(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", half)
+    told.read(SUCCESS)
+    assert not (told.door.home / ".local/state/pronis/senses/web-signins.json.tmp").exists()
+
+
+def test_a_state_folder_that_cannot_be_made_skips_the_pass(told, monkeypatch, caplog):
+    def refuse(self, *args, **kwargs):
+        raise OSError("Read-only file system")
+
+    monkeypatch.setattr(Path, "mkdir", refuse)
+    assert told.read(SUCCESS) == []
+    assert "Read-only" in caplog.text
+
+
+def test_a_row_held_for_a_dead_cockpit_survives_a_restart_of_the_check(told):
+    told.ok = False
+    told.read(SUCCESS)
+    told.ok = True
+    again = Told(told.door)  # a new check, as after a restart of the service
+    again.read(SUCCESS + SUCCESS, now=1100.0)  # still backing off, and the repeat is known
+    assert again.said == []
+    again.read(now=1000.0 + 3600)
+    assert [row[1] for row in again.said] == ["Signed in at 10:14."]
+
+
+def test_popups_are_capped_across_all_addresses_and_the_rest_are_quiet_rows(told):
+    many = "".join(REFUSED.replace(TEST_MAIL, f"p{n}@example.invalid") for n in range(12))
+    said = told.read(many)
+    assert [row[2] for row in said] == [False] * 10 + [True] * 2
+    later = many.replace("p", "q")
+    assert told.read(many + later, now=1000.0 + 3601)[12][2] is False  # an hour later
+
+
+def test_the_popup_cap_is_a_setting(told):
+    many = "".join(REFUSED.replace(TEST_MAIL, f"p{n}@example.invalid") for n in range(3))
+    assert [row[2] for row in told.read(many, signin_popups_per_hour=1)] == [False, True, True]
+
+
+# -- the arguments are ones the real journalctl accepts --------------------------------------------
+
+
+@pytest.mark.skipif(shutil.which("journalctl") is None, reason="needs the journalctl binary")
+def test_the_real_journalctl_accepts_what_the_check_asks_it(tmp_path):
+    """An empty journal directory: the arguments are parsed for real, none of this box is read."""
+    folder = tmp_path / "journal"
+    folder.mkdir()
+    cursor = tmp_path / "cursor"
+    for argv in (
+        web.journal_argv(cursor=cursor, seed=True),
+        web.journal_argv(since=1766400000),
+        web.journal_argv(cursor=cursor),
+    ):
+        argv = [argv[0], f"--directory={folder}", *argv[1:]]
+        argv.remove("--user")
+        done = subprocess.run(argv, capture_output=True, text=True, timeout=20)
+        assert done.returncode == 0, (argv, done.stderr)
+
+
+def test_the_arguments_never_ask_for_a_cursor_file_beside_since(tmp_path):
+    with pytest.raises(ValueError):
+        web.journal_argv(cursor=tmp_path / "c", since=5)
