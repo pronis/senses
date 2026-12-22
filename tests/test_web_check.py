@@ -473,7 +473,7 @@ TEST_MAIL = "test-harness@example.invalid"
 
 
 def auth_line(tag, text, mail=TEST_MAIL, at="2026/12/22 10:14:53"):
-    """One line as oauth2-proxy's auth log writes it: `<client> - <id> - <user> [<time>] [<tag>] ...`;
+    """One line as the proxy's auth log writes it: `<client> - <id> - <user> [<time>] [<tag>] ...`;
     an address the sign-in did not name is `-`."""
     return f"127.0.0.1 - 4b1d3e0a-7c2e-4f00-9a61-0d3c5e7b1a22 - {mail} [{at}] [{tag}] {text}\n"
 

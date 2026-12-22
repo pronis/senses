@@ -22,9 +22,9 @@ from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 
+from senses import settings
 from senses.checks import Check, Context, Every, Metric, Reading, Rule, output
 from senses.checks.services import units
-from senses import settings
 from senses.state import state_path
 
 UNITS = ("pronis-web.service", "pronis-web-auth.service")
