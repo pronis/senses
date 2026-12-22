@@ -117,7 +117,7 @@ def journal_argv(
 def _shaped(saved: object) -> bool:
     """Whether a saved state has the fields `_tell_sign_ins` reads, each of its type and finite.
     Times are not range-checked: a clock stepped back or a lowered setting makes honest state
-    look odd, so `_kept` clamps them instead."""
+    look odd, so `_tell_sign_ins` clamps them each pass instead."""
     def number(x: object) -> bool:
         return isinstance(x, int | float) and not isinstance(x, bool) and math.isfinite(x)
 
@@ -251,7 +251,7 @@ class Web(Check):
         except (settings.SettingsError, TypeError, ValueError):
             return default
 
-    def _kept(self, now: float, retry_s: float) -> dict:
+    def _kept(self) -> dict:
         """What outlives a restart: the repeats told, the lines not yet sent, the popups of the
         last hour and when the sender may be tried again."""
         if self._state is None:
@@ -262,10 +262,6 @@ class Web(Check):
                 if not _shaped(saved):
                     raise ValueError("wrong shape")
                 self._state |= saved
-                # A clock stepped back, or a lowered retry setting, must not strand held lines.
-                self._state["hold"] = min(saved["hold"], now + retry_s)
-                self._state["told"] = [[w, o, min(t, now)] for w, o, t in saved["told"]]
-                self._state["popups"] = [min(t, now) for t in saved["popups"]]
             except FileNotFoundError:
                 pass
             except (OSError, ValueError, RecursionError):
@@ -314,7 +310,11 @@ class Web(Check):
                 log.warning("web sign-ins: the journal could not be marked; trying again")
             return
         retry = self._setting("signin_retry_s", RETRY_S)
-        state = self._kept(now, retry)
+        state = self._kept()
+        # A clock stepped back, or a lowered retry setting, must not strand held lines.
+        state["hold"] = min(state["hold"], now + retry)
+        state["told"] = [[w, o, min(t, now)] for w, o, t in state["told"]]
+        state["popups"] = [min(t, now) for t in state["popups"]]
         window = self._setting("signin_repeat_s", REPEAT_S)
         cap = self._setting("signin_popups_per_hour", POPUPS_PER_HOUR)
         journal = output(journal_argv(cursor=cursor))
