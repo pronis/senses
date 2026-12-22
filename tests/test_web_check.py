@@ -478,6 +478,25 @@ def test_a_429_is_counted_for_the_visitor_not_for_the_proxy_in_front(door):
 # -- sign-ins and the journal ---------------------------------------------------------------------
 
 
+def test_a_failed_sign_in_logged_on_two_lines_counts_once(door):
+    """oauth2-proxy writes a detail line before its verdict for a callback without the right
+    CSRF cookie: two AuthFailure lines, one failed attempt (lines as it wrote them 2026-12-22)."""
+    pair = (
+        "127.0.0.1 - 0f1e - - [2026/12/22 10:19:15] [AuthFailure] CSRF cookie _oauth2_proxy_csrf "
+        "was found in OAuth callback, but it is not the expected one (_oauth2_proxy_C062q0dP_csrf).\n"
+        "127.0.0.1 - 0f1e - - [2026/12/22 10:19:15] [AuthFailure] Invalid authentication via "
+        "OAuth2: unable to obtain CSRF cookie: CSRF cookie with name "
+        "'_oauth2_proxy_C062q0dP_csrf' was not found\n"
+        "127.0.0.1 - 0f1f - - [2026/12/22 12:24:54] [AuthFailure] No cookies were found in OAuth "
+        "callback.\n"
+        "127.0.0.1 - 0f1f - - [2026/12/22 12:24:54] [AuthFailure] Invalid authentication via "
+        "OAuth2: unable to obtain CSRF cookie: CSRF cookie with name "
+        "'_oauth2_proxy_YX9BjwUP_csrf' was not found\n"
+    )
+    door.journal = AUTH_LOG + pair
+    assert door.read()["failed_day"] == 3  # one in AUTH_LOG, two here
+
+
 def test_a_journal_that_cannot_be_read_gives_no_sign_in_figures(door):
     door.journal = None
     values = door.read()

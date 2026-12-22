@@ -47,10 +47,12 @@ FALLBACK_USUAL = 20.0
 GUARDS = ("country", "blocklist", "rate")
 DOMAIN = re.compile(r"[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?")
 #: oauth2-proxy's auth log: `<client> - <id> - <user> [<date time>] [<status>] <message>`, anchored
-#: to the line's start; a session cut for a login no longer listed is not a sign-in that failed.
+#: to the line's start. A failure counts on its verdict line only: a callback without the right
+#: CSRF cookie writes a detail line before it, and a session cut for a login no longer listed
+#: ("Invalid authorization via session") is not a sign-in that failed.
 SIGN_IN = re.compile(
     r"^\S+ - \S* - .* \[\d{4}/\d\d/\d\d \d\d:\d\d:\d\d\] "
-    r"\[(AuthSuccess|AuthFailure)\] (?!Invalid authorization via session)",
+    r"\[(AuthSuccess|AuthFailure(?=\] Invalid authentication via OAuth2))\] ",
     re.M,
 )
 #: One attempt as oauth2-proxy's auth log writes it, `who` being the address or `-`.
