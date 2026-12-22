@@ -757,10 +757,10 @@ def test_a_clock_stepped_back_two_hours_keeps_state(told):
     assert not file.with_name(file.name + ".bad").exists()
 
 
-BAD_NUMBERS = [float("nan"), float("inf"), "nan", "inf", -5]
+BAD_NUMBERS = [float("nan"), float("inf"), "nan", "inf", -5, 10**400]
 
 
-@pytest.mark.parametrize("bad", BAD_NUMBERS, ids=repr)
+@pytest.mark.parametrize("bad", BAD_NUMBERS, ids=lambda v: repr(v)[:12])
 def test_a_bad_retry_setting_still_lets_a_held_line_go(told, bad):
     told.ok = False
     told.read(SUCCESS, signin_retry_s=bad)
@@ -772,14 +772,14 @@ def test_a_bad_retry_setting_still_lets_a_held_line_go(told, bad):
     assert not file.with_name(file.name + ".bad").exists()
 
 
-@pytest.mark.parametrize("bad", BAD_NUMBERS, ids=repr)
+@pytest.mark.parametrize("bad", BAD_NUMBERS, ids=lambda v: repr(v)[:12])
 def test_a_bad_repeat_setting_falls_back_to_ten_minutes(told, bad):
     told.read(SUCCESS, signin_repeat_s=bad)
     assert len(told.read(SUCCESS * 2, now=1500.0)) == 1  # inside ten minutes: once
     assert len(told.read(SUCCESS * 3, now=1700.0)) == 2  # past them: again
 
 
-@pytest.mark.parametrize("bad", BAD_NUMBERS, ids=repr)
+@pytest.mark.parametrize("bad", BAD_NUMBERS, ids=lambda v: repr(v)[:12])
 def test_a_bad_popup_cap_setting_falls_back_to_ten(told, bad):
     many = "".join(REFUSED.replace(TEST_MAIL, f"p{n}@example.invalid") for n in range(12))
     said = told.read(many, signin_popups_per_hour=bad)

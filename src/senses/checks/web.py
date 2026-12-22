@@ -248,7 +248,7 @@ class Web(Check):
     def _setting(self, name: str, default: float) -> float:
         try:
             value = float(settings.of(settings.load(settings.path()), "web").get(name, default))
-        except (settings.SettingsError, TypeError, ValueError):
+        except (settings.SettingsError, TypeError, ValueError, OverflowError):
             return default
         if not math.isfinite(value):
             return default
