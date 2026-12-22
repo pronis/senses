@@ -132,7 +132,8 @@ def _thread(job: Callable[[], None]) -> None:
 class Runner:
     """`tick()` is called every few seconds by the machine adapter, with its vitals.
 
-    `notify(alert)` sends one notice and says whether it went out.
+    `notify(alert)` sends one notice and says whether it went out; `say(title, body, quiet)`
+    does the same for a line a check tells by itself.
     """
 
     def __init__(
@@ -143,6 +144,7 @@ class Runner:
         *,
         root: Path = Path("/"),
         notify: Callable[[dict[str, Any]], bool] | None = None,
+        say: Callable[..., bool] | None = None,
         start: Callable[[Callable[[], None]], None] = _thread,
     ) -> None:
         self._watches = {check.id: Watch(check) for check in checks}
@@ -150,6 +152,7 @@ class Runner:
         self._settings_file = settings_file
         self._root = root
         self._notify = notify
+        self._say = say
         self._start = start
         self._answers: queue.SimpleQueue[tuple[Watch, float, list[Reading] | BaseException]]
         self._answers = queue.SimpleQueue()
@@ -256,7 +259,7 @@ class Runner:
         expected = self._expected(check.id, at) if standing else {}
         ctx = Context(root=self._root, vitals=dict(vitals), past=self._past(check.id),
                       usual=self._usual(check.id), standing=standing, expected=expected,
-                      now=now)  # fmt: skip
+                      now=now, say=self._say)  # fmt: skip
 
         def job() -> None:
             try:

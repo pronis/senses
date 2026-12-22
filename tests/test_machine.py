@@ -143,6 +143,17 @@ def test_an_alert_goes_out_as_one_notice_with_its_own_name(tmp_path):
     assert "--urgency=critical" in (tmp_path / "said").read_text()
 
 
+def test_a_line_a_check_tells_goes_out_through_the_same_sender_and_may_be_quiet(tmp_path):
+    program = sender(tmp_path, f'printf "%s\\n" "$@" > {tmp_path}/said')
+    assert machine.say(program, "Web sign-in: a@example.invalid", "$(id)", True) is True
+    assert (tmp_path / "said").read_text().splitlines() == [
+        "--title=Web sign-in: a@example.invalid", "--body=$(id)", "--urgency=normal", "--quiet",
+    ]  # fmt: skip
+    machine.say(program, "t", "b")
+    assert "--quiet" not in (tmp_path / "said").read_text()
+    assert machine.say(sender(tmp_path, "exit 1"), "t", "b") is False
+
+
 def test_a_notice_that_did_not_go_out_is_said_so(tmp_path, monkeypatch, caplog):
     assert machine.notice(sender(tmp_path, "echo nobody there >&2; exit 1"), alert()) is False
     assert "nobody there" in caplog.text

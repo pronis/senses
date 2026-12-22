@@ -14,15 +14,18 @@ import os
 import re
 import socket
 import ssl
+import time
 import urllib.error
 import urllib.request
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 
 from senses.checks import Check, Context, Every, Metric, Reading, Rule, output
 from senses.checks.services import units
+from senses import settings
+from senses.state import state_path
 
 UNITS = ("pronis-web.service", "pronis-web-auth.service")
 #: Cloudflare, the outside party the network checks already use, says which address it sees.
@@ -45,6 +48,47 @@ SIGN_IN = re.compile(
     r"\[(AuthSuccess|AuthFailure)\] (?!Invalid authorization via session)",
     re.M,
 )
+#: One attempt as oauth2-proxy's auth log writes it, `who` being the address or `-`.
+ATTEMPT = re.compile(
+    r"^\S+ - \S* - (?P<who>\S+) \[\d{4}/\d\d/\d\d (?P<at>\d\d:\d\d):\d\d\] "
+    r"\[(?P<tag>AuthSuccess|AuthFailure)\] (?P<text>.*)$",
+    re.M,
+)
+MAIL = re.compile(r"[^\s@]{1,64}@[A-Za-z0-9.-]{1,255}")
+#: What a failed sign-in says, in the words Activity shows. A reason not listed is not copied:
+#: the proxy's own text can hold codes and state.
+WHY = (("CSRF token mismatch", "the sign-in page was reopened or timed out"),)
+REPEAT_S = 600.0
+#: Lines that could not be sent are kept for the next pass, up to this many.
+KEEP_UNSENT = 50
+
+
+def attempts(journal: str) -> list[tuple[str, str, str]]:
+    """(address, minute, what happened) for each sign-in attempt that names an address. A
+    refusal is `Refused at 10:14: not on the Sharing list.`; nothing of the proxy's session or
+    token text is carried over, and a line without an address is left to the daily count."""
+    found = []
+    for line in ATTEMPT.finditer(journal):
+        who, at, text = line["who"], line["at"], line["text"]
+        if not MAIL.fullmatch(who) or text.startswith("Invalid authorization via session"):
+            continue
+        if line["tag"] == "AuthSuccess":
+            found.append((who, at, "Signed in"))
+        elif text.endswith("Invalid authentication via OAuth2: unauthorized"):
+            found.append((who, at, "Refused"))
+        else:
+            why = next((words for needle, words in WHY if needle in text), "")
+            found.append((who, at, f"Sign-in failed|{why}"))
+    return found
+
+
+def _words(what: str, at: str) -> str:
+    if what == "Signed in":
+        return f"Signed in at {at}."
+    if what == "Refused":
+        return f"Refused at {at}: not on the Sharing list."
+    why = what.partition("|")[2]
+    return f"Sign-in failed at {at}: {why}." if why else f"Sign-in failed at {at}."
 
 
 class Web(Check):
@@ -112,6 +156,9 @@ class Web(Check):
         # getaddrinfo takes no timeout: a resolver that hangs holds up one pass in five minutes
         self._domain = ""
         self._found_at = Every(300, lambda: addresses(self._domain))
+        self._now = time.time
+        self._told: dict[tuple[str, str], float] = {}
+        self._unsent: list[tuple[str, str, bool]] = []
 
     def read(self, ctx: Context) -> Iterable[Reading]:
         site = _site()
@@ -137,7 +184,40 @@ class Web(Check):
         values |= self._refusals(ctx)
         if (counted := self._signins()) is not None:
             values |= counted
+        if ctx.say is not None:
+            self._tell_sign_ins(ctx.say)
         return [Reading(values)]
+
+    def _tell_sign_ins(self, say: Callable[..., bool]) -> None:
+        """One Activity line per sign-in attempt that names an address, read off the proxy's
+        journal past a cursor that outlives a restart. A refusal or a failure is a popup, a
+        sign-in is a quiet row; the same address and outcome inside the repeat window is told
+        once, so a session renewing does not repeat itself."""
+        now = self._now()
+        cursor = state_path("web-signins.cursor")
+        cursor.parent.mkdir(parents=True, exist_ok=True)
+        # shortcut: with no cursor yet, a restart before the first line lands forgets the gap
+        since = [] if cursor.exists() else [f"--since=@{int(now)}"]
+        journal = output([
+            "journalctl", "--user", "-u", UNITS[1], f"--cursor-file={cursor}", "-o", "cat",
+            "--no-pager", "-q", *since,
+        ])  # fmt: skip
+        try:
+            window = float(settings.of(settings.load(settings.path()), "web").get(
+                "signin_repeat_s", REPEAT_S))
+        except (settings.SettingsError, TypeError, ValueError):
+            window = REPEAT_S
+        self._told = {k: at for k, at in self._told.items() if now - at < window}
+        for who, at, what in attempts(journal or ""):
+            if (who, what) in self._told:
+                continue
+            self._told[(who, what)] = now
+            self._unsent.append((f"Web sign-in: {who}", _words(what, at), what == "Signed in"))
+        pending, self._unsent = self._unsent, []
+        for row in pending:
+            if not say(*row[:2], quiet=row[2]):
+                self._unsent.append(row)
+        del self._unsent[:-KEEP_UNSENT]
 
     @staticmethod
     def _certificate(domain: str, caddy: dict[str, str]) -> dict[str, float]:

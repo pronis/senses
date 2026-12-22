@@ -465,3 +465,157 @@ def test_no_address_or_email_is_in_any_figure_alert_text_or_history(door):
     for text in texts:
         assert FRIEND_IP not in text and "203.0.113" not in text
         assert "friend" not in text and "example.org" not in text.replace(DOMAIN, "")
+
+
+# -- who signed in, told in Activity ------------------------------------------------------------
+
+TEST_MAIL = "test-harness@example.invalid"
+
+
+def auth_line(tag, text, mail=TEST_MAIL, at="2026/12/22 10:14:53"):
+    """One line as oauth2-proxy's auth log writes it: `<client> - <id> - <user> [<time>] [<tag>] ...`;
+    an address the sign-in did not name is `-`."""
+    return f"127.0.0.1 - 4b1d3e0a-7c2e-4f00-9a61-0d3c5e7b1a22 - {mail} [{at}] [{tag}] {text}\n"
+
+
+SUCCESS = auth_line(
+    "AuthSuccess",
+    f"Authenticated via OAuth2: Session{{email:{TEST_MAIL} user:109629917220171436260 "
+    "PreferredUsername: token:true id_token:true created:2026-12-22 09:22:39.37 +0100 CET "
+    "expires:2026-12-22 10:22:37.37 +0100 CET refresh_token:false}",
+)
+REFUSED = auth_line("AuthFailure", "Invalid authentication via OAuth2: unauthorized")
+CSRF = auth_line(
+    "AuthFailure", "Invalid authentication via OAuth2: CSRF token mismatch, potential attack"
+)
+NO_ADDRESS = auth_line(
+    "AuthFailure",
+    "Invalid authentication via OAuth2: unable to obtain CSRF cookie: CSRF cookie with name "
+    "'_oauth2_proxy_C062q0dP_csrf' was not found",
+    mail="-",
+)
+SESSION_CUT = auth_line(
+    "AuthFailure", "Invalid authorization via session (unauthorized): removing session Session{}"
+)
+
+
+class Told:
+    """What the check says in Activity, and the journalctl calls it made."""
+
+    def __init__(self, door):
+        self.door, self.said, self.calls, self.ok = door, [], [], True
+        self.check = Web()
+        door.journal = ""
+
+    def say(self, title, body, quiet=False):
+        self.said.append((title, body, quiet))
+        return self.ok
+
+    def read(self, journal=None, now=1000.0, **settings):
+        if journal is not None:
+            self.door.journal = journal
+        if settings:
+            (self.door.home / ".config/pronis/senses.json").write_text(
+                json.dumps({"checks": {"web": settings}})
+            )
+        self.check._now = lambda: now
+        self.door.read(self.check, say=self.say)
+        return self.said
+
+
+@pytest.fixture
+def told(door, home):
+    door.home = home
+    return Told(door)
+
+
+def test_a_signed_in_address_is_one_quiet_row_with_its_email(told):
+    said = told.read(SUCCESS)
+    assert said == [(f"Web sign-in: {TEST_MAIL}", "Signed in at 10:14.", True)]
+
+
+def test_a_refused_address_is_a_popup_that_says_it_is_not_on_the_list(told):
+    said = told.read(REFUSED)
+    assert said == [
+        (f"Web sign-in: {TEST_MAIL}", "Refused at 10:14: not on the Sharing list.", False)
+    ]
+
+
+def test_a_failed_sign_in_says_why_in_words_and_never_in_the_proxys_own(told):
+    ((_, body, quiet),) = told.read(CSRF)
+    assert body == "Sign-in failed at 10:14: the sign-in page was reopened or timed out."
+    assert quiet is False
+    assert "CSRF" not in body
+
+
+def test_an_unknown_reason_is_not_copied(told):
+    line = auth_line("AuthFailure", "Invalid authentication via OAuth2: code=4/0AfJoh state=abc")
+    ((_, body, _),) = told.read(line)
+    assert body == "Sign-in failed at 10:14."
+
+
+def test_no_token_or_session_text_reaches_a_row(told):
+    told.read(SUCCESS + REFUSED + CSRF)
+    text = " ".join(" ".join(map(str, row)) for row in told.said)
+    for secret in ("109629917220171436260", "4b1d3e0a", "token:", "expires", "Session{"):
+        assert secret not in text
+
+
+def test_lines_naming_no_address_and_a_session_cut_say_nothing(told):
+    assert told.read(NO_ADDRESS + SESSION_CUT + "2026/12/22 10:00:00 oauthproxy.go: other\n") == []
+
+
+def test_the_same_address_and_outcome_within_ten_minutes_is_told_once(told):
+    told.read(SUCCESS)
+    assert len(told.read(SUCCESS, now=1000.0 + 599)) == 1
+    assert len(told.read(SUCCESS, now=1000.0 + 601)) == 2
+
+
+def test_another_outcome_or_address_is_not_a_repeat(told):
+    told.read(SUCCESS + REFUSED)
+    other = SUCCESS.replace(TEST_MAIL, "other-harness@example.invalid")
+    assert len(told.read(other)) == 3
+
+
+def test_the_repeat_window_is_a_setting(told):
+    told.read(SUCCESS, signin_repeat_s=60)
+    assert len(told.read(SUCCESS, now=1000.0 + 61)) == 2
+
+
+def test_the_journal_is_read_past_a_cursor_that_survives_a_restart(told):
+    told.door.journal = SUCCESS
+    seen = []
+    real = web.output
+    web.output = lambda argv, timeout_s=8.0: seen.append(argv) or real(argv, timeout_s)
+    try:
+        told.read()
+        Told(told.door).read(now=2000.0)  # a second process
+    finally:
+        web.output = real
+    asked = [argv for argv in seen if "--cursor-file" in " ".join(argv)]
+    assert len(asked) == 2
+    assert {a for argv in asked for a in argv if a.startswith("--cursor-file=")} == {
+        next(a for a in asked[0] if a.startswith("--cursor-file="))
+    }
+    assert "--since=@1000" in asked[0]  # first look: only what comes after the check started
+
+
+def test_a_row_that_did_not_go_out_is_tried_again_not_lost(told):
+    told.ok = False
+    told.read(SUCCESS)
+    told.ok = True
+    told.door.journal = ""
+    told.read(now=1010.0)
+    assert [row[1] for row in told.said] == ["Signed in at 10:14."] * 2
+
+
+def test_a_journal_that_cannot_be_read_says_nothing_and_loses_nothing(told):
+    told.door.journal = None
+    assert told.read(journal=None) == []
+
+
+def test_a_box_with_nothing_to_say_to_makes_no_journal_call(told):
+    told.door.journal = SUCCESS
+    told.check._now = lambda: 1000.0
+    told.door.read(told.check)  # no `say`: a runner that has no sender
+    assert told.said == []
