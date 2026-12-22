@@ -709,6 +709,56 @@ def test_a_disk_that_cannot_be_written_does_not_stop_the_check(told, monkeypatch
     assert "No space" in caplog.text
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"told": [], "unsent": [], "popups": [], "hold": NaN}',
+        '{"told": [], "unsent": [], "popups": [], "hold": 1e999}',
+        '{"told": [], "unsent": [], "popups": [NaN], "hold": 0}',
+        '{"told": [["a@example.invalid", "Refused", 5000]], "unsent": [], "popups": [], "hold": 0}',
+        '{"told": [], "unsent": [], "popups": [5000], "hold": 0}',
+        '{"told": [], "unsent": [], "popups": [], "hold": 99999}',
+        pytest.param("[" * 100000, id="deeply-nested"),
+    ],
+)
+def test_state_that_would_silence_or_crash_the_check_is_set_aside(told, text):
+    file = told.door.home / ".local/state/pronis/senses/web-signins.json"
+    file.write_text(text)
+    assert len(told.read(SUCCESS)) == 1  # said at once, not held for ever
+    assert file.with_name(file.name + ".bad").exists()
+
+
+def test_state_that_cannot_be_set_aside_is_replaced_and_the_lines_go_on(told, caplog):
+    file = told.door.home / ".local/state/pronis/senses/web-signins.json"
+    file.write_text("not json")
+    file.with_name(file.name + ".bad").mkdir()  # the rename onto a directory fails
+    assert len(told.read(SUCCESS)) == 1
+    assert "web sign-ins" in caplog.text
+
+
+def test_a_failed_save_leaves_no_temp_file(told, monkeypatch):
+    write = Path.write_text
+
+    def half(self, *args, **kwargs):
+        if self.name == "web-signins.json.tmp":
+            write(self, "{")
+            raise OSError("No space left on device")
+        return write(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", half)
+    told.read(SUCCESS)
+    assert not (told.door.home / ".local/state/pronis/senses/web-signins.json.tmp").exists()
+
+
+def test_a_state_folder_that_cannot_be_made_skips_the_pass(told, monkeypatch, caplog):
+    def refuse(self, *args, **kwargs):
+        raise OSError("Read-only file system")
+
+    monkeypatch.setattr(Path, "mkdir", refuse)
+    assert told.read(SUCCESS) == []
+    assert "Read-only" in caplog.text
+
+
 def test_a_row_held_for_a_dead_cockpit_survives_a_restart_of_the_check(told):
     told.ok = False
     told.read(SUCCESS)

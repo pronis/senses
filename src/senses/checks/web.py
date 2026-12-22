@@ -8,9 +8,11 @@ email never leaves this module.
 
 from __future__ import annotations
 
+import contextlib
 import gzip
 import json
 import logging
+import math
 import os
 import re
 import socket
@@ -112,10 +114,14 @@ def journal_argv(
     return [*argv, "-n0"] if seed else argv
 
 
-def _shaped(saved: object) -> bool:
-    """Whether a saved state has the fields `_tell_sign_ins` reads, each of its type."""
+def _shaped(saved: object, now: float, retry_s: float) -> bool:
+    """Whether a saved state has the fields `_tell_sign_ins` reads, each of its type and in range:
+    finite numbers, no time more than a minute ahead, no hold past one retry from now."""
     def number(x: object) -> bool:
-        return isinstance(x, int | float) and not isinstance(x, bool)
+        return isinstance(x, int | float) and not isinstance(x, bool) and math.isfinite(x)
+
+    def past(x: object) -> bool:
+        return number(x) and x <= now + 60
 
     def rows(key: str, kinds: tuple) -> bool:
         return isinstance(saved[key], list) and all(
@@ -128,11 +134,12 @@ def _shaped(saved: object) -> bool:
     return (
         isinstance(saved, dict)
         and all(k in saved for k in ("told", "unsent", "popups", "hold"))
-        and rows("told", (text, text, number))
+        and rows("told", (text, text, past))
         and rows("unsent", (text, text, lambda x: isinstance(x, bool)))
         and isinstance(saved["popups"], list)
-        and all(number(t) for t in saved["popups"])
+        and all(past(t) for t in saved["popups"])
         and number(saved["hold"])
+        and saved["hold"] <= now + retry_s
     )
 
 
@@ -247,7 +254,7 @@ class Web(Check):
         except (settings.SettingsError, TypeError, ValueError):
             return default
 
-    def _kept(self) -> dict:
+    def _kept(self, now: float, retry_s: float) -> dict:
         """What outlives a restart: the repeats told, the lines not yet sent, the popups of the
         last hour and when the sender may be tried again."""
         if self._state is None:
@@ -255,14 +262,17 @@ class Web(Check):
             file = state_path("web-signins.json")
             try:
                 saved = json.loads(file.read_text())
-                if not _shaped(saved):
+                if not _shaped(saved, now, retry_s):
                     raise ValueError("wrong shape")
                 self._state |= saved
             except FileNotFoundError:
                 pass
-            except (OSError, ValueError):
+            except (OSError, ValueError, RecursionError):
                 log.warning("web sign-ins: the saved state is unreadable and was set aside")
-                file.replace(file.with_name(file.name + ".bad"))
+                try:
+                    file.replace(file.with_name(file.name + ".bad"))
+                except OSError as error:
+                    log.warning("web sign-ins: it could not be set aside, starts empty: %s", error)
         return self._state
 
     def _keep(self) -> None:
@@ -274,6 +284,8 @@ class Web(Check):
             temp.replace(file)
         except OSError as error:
             log.warning("web sign-ins: the state could not be saved: %s", error)
+            with contextlib.suppress(OSError):
+                temp.unlink(missing_ok=True)
 
     def _tell_sign_ins(self, say: Callable[..., bool]) -> None:
         """One Activity line per sign-in attempt that names an address, read off the proxy's
@@ -283,7 +295,11 @@ class Web(Check):
         all addresses, the rest being quiet rows, so a scan cannot bury the desktop."""
         now = self._now()
         cursor = state_path("web-signins.cursor")
-        cursor.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            cursor.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            log.warning("web sign-ins: the state folder is unusable, pass skipped: %s", error)
+            return
         if cursor.exists() and not CURSOR.match(cursor.read_text(errors="replace")):
             log.warning("web sign-ins: the cursor file is not a cursor; reading starts afresh")
             cursor.unlink()
@@ -292,7 +308,8 @@ class Web(Check):
             if output(journal_argv(cursor=cursor, seed=True)) is None:
                 log.warning("web sign-ins: the journal could not be marked; trying again")
             return
-        state = self._kept()
+        retry = self._setting("signin_retry_s", RETRY_S)
+        state = self._kept(now, retry)
         window = self._setting("signin_repeat_s", REPEAT_S)
         cap = self._setting("signin_popups_per_hour", POPUPS_PER_HOUR)
         journal = output(journal_argv(cursor=cursor))
@@ -312,7 +329,7 @@ class Web(Check):
             while state["unsent"]:
                 title, body, quiet = state["unsent"][0]
                 if not say(title, body, quiet=quiet):
-                    state["hold"] = now + self._setting("signin_retry_s", RETRY_S)
+                    state["hold"] = now + retry
                     break
                 del state["unsent"][0]
         self._keep()
