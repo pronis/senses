@@ -5,8 +5,10 @@ auth log and a real certificate (made with openssl) come."""
 import gzip
 import json
 import os
+import shutil
 import subprocess
 import time
+from pathlib import Path
 
 import pytest
 from test_network_checks import raised
@@ -110,7 +112,7 @@ def door(home, monkeypatch):
     def fake(argv, timeout_s=8.0):
         if argv[0] == "systemctl":
             return d.shown
-        return d.journal if argv[0] == "journalctl" else None
+        return journalctl(d, argv) if argv[0] == "journalctl" else None
 
     monkeypatch.setattr(web, "output", fake)
     monkeypatch.setattr(web, "addresses", lambda domain: d.found)
@@ -118,6 +120,31 @@ def door(home, monkeypatch):
     d.cert(40)
     d.lines(caddy_line("country"))
     return d
+
+
+def journalctl(door, argv):
+    """What journalctl 259 does with the arguments the check passes, for the parts it uses: it
+    refuses `--since` beside `--cursor-file` (exit 1, so None), a cursor file that is not a
+    cursor, `-n0` reads nothing but leaves the cursor at the last entry, and a cursor file is
+    read from and written to. The cursor here is `i=<lines read, hex>`."""
+    if door.journal is None:
+        return None
+    lines = door.journal.splitlines(keepends=True)
+    given = [a.split("=")[0] for a in argv if a.startswith("--")]
+    if "--since" in given and "--cursor-file" in given:
+        return None
+    file = next((Path(a.split("=", 1)[1]) for a in argv if a.startswith("--cursor-file=")), None)
+    if file is None:
+        return "".join(lines)
+    start = 0
+    if file.exists():
+        text = file.read_text()
+        if not text.startswith("s=") or "i=" not in text:
+            return None
+        start = int(text.split("i=")[1].split(";")[0], 16)
+    shown = [] if "-n0" in argv else lines[start:]
+    file.write_text(f"s=00;i={len(lines):x};b=00\n")
+    return "".join(shown)
 
 
 def only_values(check, ctx):
@@ -500,18 +527,20 @@ SESSION_CUT = auth_line(
 
 
 class Told:
-    """What the check says in Activity, and the journalctl calls it made."""
+    """What the check says in Activity."""
 
-    def __init__(self, door):
-        self.door, self.said, self.calls, self.ok = door, [], [], True
-        self.check = Web()
+    def __init__(self, door, seeded=True):
+        self.door, self.said, self.ok, self.check = door, [], True, Web()
         door.journal = ""
+        if seeded:
+            self.read("")  # the first look, which only marks where the journal ends
 
     def say(self, title, body, quiet=False):
         self.said.append((title, body, quiet))
         return self.ok
 
     def read(self, journal=None, now=1000.0, **settings):
+        """One pass at `now`; `journal` is all of the journal so far."""
         if journal is not None:
             self.door.journal = journal
         if settings:
@@ -529,16 +558,22 @@ def told(door, home):
     return Told(door)
 
 
+@pytest.fixture
+def first(door, home):
+    door.home = home
+    return Told(door, seeded=False)
+
+
 def test_a_signed_in_address_is_one_quiet_row_with_its_email(told):
     said = told.read(SUCCESS)
     assert said == [(f"Web sign-in: {TEST_MAIL}", "Signed in at 10:14.", True)]
 
 
-def test_a_refused_address_is_a_popup_that_says_it_is_not_on_the_list(told):
-    said = told.read(REFUSED)
-    assert said == [
-        (f"Web sign-in: {TEST_MAIL}", "Refused at 10:14: not on the Sharing list.", False)
-    ]
+def test_a_refusal_is_a_popup_that_does_not_claim_more_than_the_proxy_says(told):
+    ((title, body, quiet),) = told.read(REFUSED)
+    assert title == f"Web sign-in: {TEST_MAIL}"
+    assert body == "Refused at 10:14: not let in, most likely not on the Sharing list."
+    assert quiet is False
 
 
 def test_a_failed_sign_in_says_why_in_words_and_never_in_the_proxys_own(told):
@@ -565,57 +600,126 @@ def test_lines_naming_no_address_and_a_session_cut_say_nothing(told):
     assert told.read(NO_ADDRESS + SESSION_CUT + "2026/12/22 10:00:00 oauthproxy.go: other\n") == []
 
 
+@pytest.mark.parametrize(
+    "who", ["a\x1b[2Jb@example.invalid", "a\u202eb@example.invalid", "a\x00b@example.invalid"]
+)
+def test_an_address_with_control_or_direction_characters_is_not_shown(told, who):
+    line = auth_line("AuthFailure", "Invalid authentication via OAuth2: unauthorized", who)
+    assert told.read(line) == []
+
+
 def test_the_same_address_and_outcome_within_ten_minutes_is_told_once(told):
     told.read(SUCCESS)
-    assert len(told.read(SUCCESS, now=1000.0 + 599)) == 1
-    assert len(told.read(SUCCESS, now=1000.0 + 601)) == 2
+    assert len(told.read(SUCCESS * 2, now=1000.0 + 599)) == 1
+    assert len(told.read(SUCCESS * 3, now=1000.0 + 601)) == 2
 
 
 def test_another_outcome_or_address_is_not_a_repeat(told):
     told.read(SUCCESS + REFUSED)
     other = SUCCESS.replace(TEST_MAIL, "other-harness@example.invalid")
-    assert len(told.read(other)) == 3
+    assert len(told.read(SUCCESS + REFUSED + other)) == 3
 
 
 def test_the_repeat_window_is_a_setting(told):
     told.read(SUCCESS, signin_repeat_s=60)
-    assert len(told.read(SUCCESS, now=1000.0 + 61)) == 2
+    assert len(told.read(SUCCESS * 2, now=1000.0 + 61)) == 2
 
 
-def test_the_journal_is_read_past_a_cursor_that_survives_a_restart(told):
-    told.door.journal = SUCCESS
-    seen = []
-    real = web.output
-    web.output = lambda argv, timeout_s=8.0: seen.append(argv) or real(argv, timeout_s)
-    try:
-        told.read()
-        Told(told.door).read(now=2000.0)  # a second process
-    finally:
-        web.output = real
-    asked = [argv for argv in seen if "--cursor-file" in " ".join(argv)]
-    assert len(asked) == 2
-    assert {a for argv in asked for a in argv if a.startswith("--cursor-file=")} == {
-        next(a for a in asked[0] if a.startswith("--cursor-file="))
-    }
-    assert "--since=@1000" in asked[0]  # first look: only what comes after the check started
+def test_the_first_look_does_not_replay_the_journal_and_the_next_reads_only_what_is_new(first):
+    """Journalctl refuses --since beside --cursor-file, and today's journal holds many attempts."""
+    history = SUCCESS + REFUSED + CSRF
+    assert first.read(history) == []
+    assert (first.door.home / ".local/state/pronis/senses/web-signins.cursor").exists()
+    other = REFUSED.replace(TEST_MAIL, "later-harness@example.invalid")
+    said = first.read(history + other, now=1100.0)
+    assert [row[0] for row in said] == ["Web sign-in: later-harness@example.invalid"]
+    assert first.read(history + other, now=1200.0) == said  # nothing is read twice
 
 
-def test_a_row_that_did_not_go_out_is_tried_again_not_lost(told):
-    told.ok = False
+def test_a_cursor_file_that_is_not_a_cursor_is_replaced_and_said(told, caplog):
     told.read(SUCCESS)
-    told.ok = True
-    told.door.journal = ""
-    told.read(now=1010.0)
-    assert [row[1] for row in told.said] == ["Signed in at 10:14."] * 2
+    cursor = told.door.home / ".local/state/pronis/senses/web-signins.cursor"
+    cursor.write_text("Failed to seek\n")
+    other = REFUSED.replace(TEST_MAIL, "later-harness@example.invalid")
+    assert len(told.read(SUCCESS + other, now=1100.0)) == 1  # reseeded: `other` is not replayed
+    assert "cursor" in caplog.text
+    mail = "x@example.invalid"
+    said = told.read(SUCCESS + other + CSRF.replace(TEST_MAIL, mail), now=1200.0)
+    assert [row[0] for row in said][1:] == [f"Web sign-in: {mail}"]
 
 
 def test_a_journal_that_cannot_be_read_says_nothing_and_loses_nothing(told):
+    told.read(SUCCESS)
     told.door.journal = None
-    assert told.read(journal=None) == []
+    before = len(told.said)
+    assert len(told.read(journal=None, now=1100.0)) == before
+    assert (told.door.home / ".local/state/pronis/senses/web-signins.cursor").exists()
 
 
-def test_a_box_with_nothing_to_say_to_makes_no_journal_call(told):
-    told.door.journal = SUCCESS
-    told.check._now = lambda: 1000.0
-    told.door.read(told.check)  # no `say`: a runner that has no sender
-    assert told.said == []
+def test_a_box_with_nothing_to_say_to_makes_no_journal_call(first):
+    first.door.journal = SUCCESS
+    first.check._now = lambda: 1000.0
+    first.door.read(first.check)  # no `say`: a runner that has no sender
+    assert first.said == []
+    assert not (first.door.home / ".local/state/pronis/senses/web-signins.cursor").exists()
+
+
+def test_a_sender_that_refuses_is_asked_once_a_pass_and_then_left_alone_for_a_while(told):
+    told.ok = False  # an older notify.py that does not know --quiet answers every call with 2
+    many = SUCCESS + "".join(SUCCESS.replace(TEST_MAIL, f"p{n}@example.invalid") for n in range(5))
+    told.read(many)
+    assert len(told.said) == 1
+    told.read(now=1030.0)
+    assert len(told.said) == 1  # backing off: no call at all
+    told.ok = True
+    told.read(now=1000.0 + 3600)
+    assert len(told.said) == 1 + 6  # everything held is told once it works again
+
+
+def test_a_row_held_for_a_dead_cockpit_survives_a_restart_of_the_check(told):
+    told.ok = False
+    told.read(SUCCESS)
+    told.ok = True
+    again = Told(told.door)  # a new check, as after a restart of the service
+    again.read(SUCCESS + SUCCESS, now=1100.0)  # still backing off, and the repeat is known
+    assert again.said == []
+    again.read(now=1000.0 + 3600)
+    assert [row[1] for row in again.said] == ["Signed in at 10:14."]
+
+
+def test_popups_are_capped_across_all_addresses_and_the_rest_are_quiet_rows(told):
+    many = "".join(REFUSED.replace(TEST_MAIL, f"p{n}@example.invalid") for n in range(12))
+    said = told.read(many)
+    assert [row[2] for row in said] == [False] * 10 + [True] * 2
+    later = many.replace("p", "q")
+    assert told.read(many + later, now=1000.0 + 3601)[12][2] is False  # an hour later
+
+
+def test_the_popup_cap_is_a_setting(told):
+    many = "".join(REFUSED.replace(TEST_MAIL, f"p{n}@example.invalid") for n in range(3))
+    assert [row[2] for row in told.read(many, signin_popups_per_hour=1)] == [False, True, True]
+
+
+# -- the arguments are ones the real journalctl accepts --------------------------------------------
+
+
+@pytest.mark.skipif(shutil.which("journalctl") is None, reason="needs the journalctl binary")
+def test_the_real_journalctl_accepts_what_the_check_asks_it(tmp_path):
+    """An empty journal directory: the arguments are parsed for real, none of this box is read."""
+    folder = tmp_path / "journal"
+    folder.mkdir()
+    cursor = tmp_path / "cursor"
+    for argv in (
+        web.journal_argv(cursor=cursor, seed=True),
+        web.journal_argv(since=1766400000),
+        web.journal_argv(cursor=cursor),
+    ):
+        argv = [argv[0], f"--directory={folder}", *argv[1:]]
+        argv.remove("--user")
+        done = subprocess.run(argv, capture_output=True, text=True, timeout=20)
+        assert done.returncode == 0, (argv, done.stderr)
+
+
+def test_the_arguments_never_ask_for_a_cursor_file_beside_since(tmp_path):
+    with pytest.raises(ValueError):
+        web.journal_argv(cursor=tmp_path / "c", since=5)

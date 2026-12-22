@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import logging
 import os
 import re
 import socket
@@ -26,6 +27,8 @@ from senses import settings
 from senses.checks import Check, Context, Every, Metric, Reading, Rule, output
 from senses.checks.services import units
 from senses.state import state_path
+
+log = logging.getLogger("senses.checks.web")
 
 UNITS = ("pronis-web.service", "pronis-web-auth.service")
 #: Cloudflare, the outside party the network checks already use, says which address it sees.
@@ -54,11 +57,21 @@ ATTEMPT = re.compile(
     r"\[(?P<tag>AuthSuccess|AuthFailure)\] (?P<text>.*)$",
     re.M,
 )
-MAIL = re.compile(r"[^\s@]{1,64}@[A-Za-z0-9.-]{1,255}")
+#: An address as shown: printable characters only, so a name cannot carry an escape sequence or
+#: reorder the line (bidirectional controls) in a notification.
+MAIL = re.compile(
+    r"[^\s@\x00-\x1f\x7f-\x9f\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]{1,64}"
+    r"@[A-Za-z0-9.-]{1,255}"
+)
+#: A cursor as journalctl writes it to --cursor-file: `s=<id>;i=<n>;b=...`.
+CURSOR = re.compile(r"s=[0-9a-f]+;i=[0-9a-f]+;")
 #: What a failed sign-in says, in the words Activity shows. A reason not listed is not copied:
 #: the proxy's own text can hold codes and state.
 WHY = (("CSRF token mismatch", "the sign-in page was reopened or timed out"),)
 REPEAT_S = 600.0
+POPUPS_PER_HOUR = 10
+#: After the sender refuses a line, none is sent for this long.
+RETRY_S = 300.0
 #: Lines that could not be sent are kept for the next pass, up to this many.
 KEEP_UNSENT = 50
 
@@ -75,6 +88,8 @@ def attempts(journal: str) -> list[tuple[str, str, str]]:
         if line["tag"] == "AuthSuccess":
             found.append((who, at, "Signed in"))
         elif text.endswith("Invalid authentication via OAuth2: unauthorized"):
+            # oauth2-proxy logs this word when the address is not allowed or the provider's
+            # own check (groups) says no; with Google and a list of addresses, the former.
             found.append((who, at, "Refused"))
         else:
             why = next((words for needle, words in WHY if needle in text), "")
@@ -82,11 +97,26 @@ def attempts(journal: str) -> list[tuple[str, str, str]]:
     return found
 
 
+def journal_argv(
+    cursor: Path | None = None, since: int | None = None, seed: bool = False
+) -> list[str]:
+    """The proxy's journal. journalctl takes one of --since and --cursor-file, never both; `seed`
+    reads nothing and leaves the cursor at the end of the journal."""
+    if cursor is not None and since is not None:
+        raise ValueError("journalctl takes one of --since and --cursor-file")
+    argv = ["journalctl", "--user", "-u", UNITS[1], "-o", "cat", "--no-pager", "-q"]
+    if cursor is not None:
+        argv.append(f"--cursor-file={cursor}")
+    if since is not None:
+        argv.append(f"--since=@{since}")
+    return [*argv, "-n0"] if seed else argv
+
+
 def _words(what: str, at: str) -> str:
     if what == "Signed in":
         return f"Signed in at {at}."
     if what == "Refused":
-        return f"Refused at {at}: not on the Sharing list."
+        return f"Refused at {at}: not let in, most likely not on the Sharing list."
     why = what.partition("|")[2]
     return f"Sign-in failed at {at}: {why}." if why else f"Sign-in failed at {at}."
 
@@ -157,8 +187,7 @@ class Web(Check):
         self._domain = ""
         self._found_at = Every(300, lambda: addresses(self._domain))
         self._now = time.time
-        self._told: dict[tuple[str, str], float] = {}
-        self._unsent: list[tuple[str, str, bool]] = []
+        self._state: dict | None = None
 
     def read(self, ctx: Context) -> Iterable[Reading]:
         site = _site()
@@ -188,36 +217,75 @@ class Web(Check):
             self._tell_sign_ins(ctx.say)
         return [Reading(values)]
 
+    def _setting(self, name: str, default: float) -> float:
+        try:
+            return float(settings.of(settings.load(settings.path()), "web").get(name, default))
+        except (settings.SettingsError, TypeError, ValueError):
+            return default
+
+    def _kept(self) -> dict:
+        """What outlives a restart: the repeats told, the lines not yet sent, the popups of the
+        last hour and when the sender may be tried again."""
+        if self._state is None:
+            self._state = {"told": [], "unsent": [], "popups": [], "hold": 0.0}
+            try:
+                saved = json.loads(state_path("web-signins.json").read_text())
+                self._state |= {k: saved[k] for k in self._state if k in saved}
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError, TypeError, AttributeError):
+                log.warning("web sign-ins: the saved state is unreadable and was set aside")
+                state_path("web-signins.json").replace(state_path("web-signins.json.bad"))
+        return self._state
+
+    def _keep(self) -> None:
+        file = state_path("web-signins.json")
+        file.parent.mkdir(parents=True, exist_ok=True)
+        temp = file.with_name(file.name + ".tmp")
+        temp.write_text(json.dumps(self._state))
+        temp.replace(file)
+
     def _tell_sign_ins(self, say: Callable[..., bool]) -> None:
         """One Activity line per sign-in attempt that names an address, read off the proxy's
         journal past a cursor that outlives a restart. A refusal or a failure is a popup, a
         sign-in is a quiet row; the same address and outcome inside the repeat window is told
-        once, so a session renewing does not repeat itself."""
+        once, so a session renewing does not repeat itself. Popups are capped per hour across
+        all addresses, the rest being quiet rows, so a scan cannot bury the desktop."""
         now = self._now()
         cursor = state_path("web-signins.cursor")
         cursor.parent.mkdir(parents=True, exist_ok=True)
-        # shortcut: with no cursor yet, a restart before the first line lands forgets the gap
-        since = [] if cursor.exists() else [f"--since=@{int(now)}"]
-        journal = output([
-            "journalctl", "--user", "-u", UNITS[1], f"--cursor-file={cursor}", "-o", "cat",
-            "--no-pager", "-q", *since,
-        ])  # fmt: skip
-        try:
-            window = float(settings.of(settings.load(settings.path()), "web").get(
-                "signin_repeat_s", REPEAT_S))
-        except (settings.SettingsError, TypeError, ValueError):
-            window = REPEAT_S
-        self._told = {k: at for k, at in self._told.items() if now - at < window}
+        if cursor.exists() and not CURSOR.match(cursor.read_text(errors="replace")):
+            log.warning("web sign-ins: the cursor file is not a cursor; reading starts afresh")
+            cursor.unlink()
+        if not cursor.exists():
+            # Today's journal holds attempts told long ago: mark its end, tell nothing.
+            if output(journal_argv(cursor=cursor, seed=True)) is None:
+                log.warning("web sign-ins: the journal could not be marked; trying again")
+            return
+        state = self._kept()
+        window = self._setting("signin_repeat_s", REPEAT_S)
+        cap = self._setting("signin_popups_per_hour", POPUPS_PER_HOUR)
+        journal = output(journal_argv(cursor=cursor))
+        state["told"] = [t for t in state["told"] if now - t[2] < window]
+        state["popups"] = [t for t in state["popups"] if now - t < 3600]
         for who, at, what in attempts(journal or ""):
-            if (who, what) in self._told:
+            if any(t[:2] == [who, what] for t in state["told"]):
                 continue
-            self._told[(who, what)] = now
-            self._unsent.append((f"Web sign-in: {who}", _words(what, at), what == "Signed in"))
-        pending, self._unsent = self._unsent, []
-        for row in pending:
-            if not say(*row[:2], quiet=row[2]):
-                self._unsent.append(row)
-        del self._unsent[:-KEEP_UNSENT]
+            state["told"].append([who, what, now])
+            quiet = what == "Signed in" or len(state["popups"]) >= cap
+            if not quiet:
+                state["popups"].append(now)
+            state["unsent"].append([f"Web sign-in: {who}", _words(what, at), quiet])
+        del state["unsent"][:-KEEP_UNSENT]
+        # shortcut: held lines wait in this file only; a box wiped between passes loses them
+        if now >= state["hold"]:
+            while state["unsent"]:
+                title, body, quiet = state["unsent"][0]
+                if not say(title, body, quiet=quiet):
+                    state["hold"] = now + self._setting("signin_retry_s", RETRY_S)
+                    break
+                del state["unsent"][0]
+        self._keep()
 
     @staticmethod
     def _certificate(domain: str, caddy: dict[str, str]) -> dict[str, float]:
