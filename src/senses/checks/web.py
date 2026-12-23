@@ -195,19 +195,23 @@ class Web(Check):
             critical=0, below=True, hold_s=600, alert="dns",
         ),
         Rule(
-            "refused_x", "The web site turns away far more than usual",
-            "{refused_h:.0f} requests were turned away in an hour, {refused_x:.0f} times the usual",
+            "refused_x", "The web site turned away far more requests than usual",
+            "{refused_h:.0f} requests were refused in the last hour, "
+            "{refused_x:.0f} times the usual. "
+            "None was served; this is usually a bot scanning for files",
             warn=10, margin=3, hold_s=600, also=("refused_h", 20), alert="refused",
         ),
         Rule(
-            "burst_429", "One address is flooding the web site",
-            "One address was answered 429 {burst_429:.0f} times in 10 minutes",
+            "burst_429", "One address hit the web site's rate limit",
+            "One address sent {burst_429:.0f} requests over the limit in 10 minutes "
+            "and each was refused. "
+            "None was served; this is usually a bot scanning for files",
             warn=100, margin=20, alert="burst",
         ),
         Rule(
-            "probe_x", "Someone is probing the web site far more than usual",
-            "{refused_probe_h:.0f} scanner probes in an hour were answered 404 before sign-in, "
-            "{probe_x:.0f} times the usual",
+            "probe_x", "Bots are looking for secret files on the web site more than usual",
+            "{refused_probe_h:.0f} requests in an hour asked for files such as /.env or /.git "
+            "before sign-in and got \"not found\", {probe_x:.0f} times the usual",
             warn=10, margin=3, hold_s=600, also=("refused_probe_h", 200), alert="probe",
         ),
         Rule(
