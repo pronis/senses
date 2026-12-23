@@ -152,8 +152,10 @@ def _words(what: str, at: str) -> str:
     return f"Sign-in failed at {at}: {why}." if why else f"Sign-in failed at {at}."
 
 
-REPORT_BODY = "A friend sent a chat as a problem report. It is kept for 72 hours."
-REPORTS_BODY = "Friends sent {new} chats as problem reports. Each is kept for 72 hours."
+REVIEWS_STORE = "~/.local/share/pronis/context/guest-reviews.sqlite3"
+REPORT_POPUPS_PER_HOUR = 6
+REPORT_BODY = "A friend sent a chat as a problem report. It is kept for up to 72 hours."
+REPORTS_BODY = "Friends sent {new} chats as problem reports. Each is kept for up to 72 hours."
 
 
 class Web(Check):
@@ -223,6 +225,7 @@ class Web(Check):
         self._found_at = Every(300, lambda: addresses(self._domain))
         self._now = time.time
         self._state: dict | None = None
+        self._report_popups: list[float] = []
 
     def read(self, ctx: Context) -> Iterable[Reading]:
         if ctx.say is not None:
@@ -299,40 +302,58 @@ class Web(Check):
                 temp.unlink(missing_ok=True)
 
     def _tell_reports(self, say: Callable[..., bool]) -> None:
-        """One popup per chat a friend sent as a problem report, from any guest app or the site.
-        The store keeps a report without its login, so the line names no one. Its row ids only
-        grow, except after the store emptied: a cursor past every id then starts again at 0."""
-        data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
-        store = data / "pronis/context/guest-reviews.sqlite3"
-        if not store.exists():
-            return
-        try:
-            uri = f"file:{store}?mode=ro"
-            with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=2)) as db:
-                ids = [row[0] for row in db.execute("SELECT rowid FROM reviews")]
-        except sqlite3.Error as error:
-            log.warning("friend reports: the store could not be read: %s", error)
-            return
+        """A line in Activity for each chat a friend sent as a problem report, from any guest app
+        or the site; the store keeps a report without its login, so the line names no one.
+
+        The cursor is the newest row told: its row id and hour. Reports expire oldest first, so
+        when that row is gone (or its id now carries another hour, ids restarting after the store
+        emptied) every row there is new; otherwise the new ones are those past its id. Popups
+        are capped per hour, the rest quiet rows: the door takes hundreds an hour from a friend."""
+        # The same place context keeps it (its DEFAULT_GUEST_REVIEWS and PRONIS_GUEST_REVIEWS).
+        store = Path(os.environ.get("PRONIS_GUEST_REVIEWS") or REVIEWS_STORE).expanduser()
         cursor = state_path("friend-reports.cursor")
         try:
-            seen = int(cursor.read_text()) if cursor.exists() else None
-        except (OSError, ValueError):
-            log.warning("friend reports: the cursor is unusable; reading starts afresh")
-            seen = None
-        top = max(ids, default=0)
+            kept = cursor.read_text().split() if cursor.exists() else None
+            seen = (int(kept[0]), kept[1]) if kept is not None else None
+        except (OSError, ValueError, IndexError):
+            log.warning("friend reports: the cursor is unusable; every stored report is told")
+            seen = (0, "")
+        try:
+            if not store.exists():
+                rows: list = []
+                seen = (0, "")  # a store made later: its first reports are new
+            else:
+                with contextlib.closing(
+                    sqlite3.connect(store.as_uri() + "?mode=ro", uri=True, timeout=2)
+                ) as db:
+                    rows = db.execute("SELECT rowid, hour FROM reviews ORDER BY rowid").fetchall()
+        except (OSError, sqlite3.Error) as error:
+            log.warning("friend reports: the store could not be read: %s", error)
+            return
         if seen is None:
-            seen = top  # the first look: what is already there was sent before this check ran
-        elif ids and top < seen:
-            seen = 0
-        # One line a pass, however many arrived: the door takes hundreds an hour from one friend.
-        if new := len([i for i in ids if i > seen]):
-            body = REPORT_BODY if new == 1 else REPORTS_BODY.format(new=new)
-            if not say("Feedback from a friend", body, quiet=False):
-                return  # not saved: the next pass tells it again
+            # The first look: what is already there was sent before this check ran.
+            new = []
+        elif (seen[0], seen[1]) in {(rowid, hour) for rowid, hour in rows} or not seen[0]:
+            new = [row for row in rows if row[0] > seen[0]]
+        else:
+            new = rows
+        if new:
+            now = self._now()
+            self._report_popups = [t for t in self._report_popups if now - t < 3600]
+            quiet = len(self._report_popups) >= self._setting(
+                "report_popups_per_hour", REPORT_POPUPS_PER_HOUR
+            )
+            body = REPORT_BODY if len(new) == 1 else REPORTS_BODY.format(new=len(new))
+            if not say("Feedback from a friend", body, quiet=quiet):
+                log.warning("friend reports: Activity refused the line; told again next pass")
+                return
+            if not quiet:
+                self._report_popups.append(now)
+        last = rows[-1] if rows else (0, "")
         try:
             cursor.parent.mkdir(parents=True, exist_ok=True)
             temp = cursor.with_suffix(".tmp")
-            temp.write_text(str(max(top, seen) if ids else seen))
+            temp.write_text(f"{last[0]} {last[1] or '-'}")
             temp.replace(cursor)
         except OSError as error:
             log.warning("friend reports: the cursor could not be saved: %s", error)

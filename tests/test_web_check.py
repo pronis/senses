@@ -915,7 +915,7 @@ REVIEWS_TABLE = (
 )
 REPORT_SAID = (
     "Feedback from a friend",
-    "A friend sent a chat as a problem report. It is kept for 72 hours.",
+    "A friend sent a chat as a problem report. It is kept for up to 72 hours.",
     False,
 )
 
@@ -928,11 +928,12 @@ def report_store(home):
     with sqlite3.connect(path) as db:
         db.execute(REVIEWS_TABLE)
 
-    def add():
+    def add(hour="2026-12-22T15:00:00+00:00"):
         with sqlite3.connect(path) as db:
             db.execute(
-                "INSERT INTO reviews VALUES ('', '', 'Qwen4-35B-A3B', '', "
-                "'2026-12-22T15:00:00+00:00', '[]', 'The issue is with the approvals', 6)"
+                "INSERT INTO reviews VALUES ('', '', 'Qwen4-35B-A3B', '', ?, '[]', "
+                "'The issue is with the approvals', 6)",
+                (hour,),
             )
 
     def empty():
@@ -942,23 +943,23 @@ def report_store(home):
     return add, empty
 
 
-def test_a_new_report_is_one_popup_that_names_no_one(told):
-    add, _ = report_store(told.door.home)
+def test_a_new_report_is_one_popup_that_names_no_one(first):
+    add, _ = report_store(first.door.home)
     add()
-    assert told.read() == []  # the first look marks the reports already there
+    assert first.read() == []  # the first look marks the reports already there
     add()
-    assert told.read() == [REPORT_SAID]
-    assert told.read() == [REPORT_SAID]  # told once
+    assert first.read() == [REPORT_SAID]
+    assert first.read() == [REPORT_SAID]  # told once
 
 
-def test_a_report_after_the_store_emptied_is_still_told(told):
-    add, empty = report_store(told.door.home)
+def test_a_report_after_the_store_emptied_is_still_told(first):
+    add, empty = report_store(first.door.home)
     add(), add()
-    told.read()
+    first.read()
     empty()
-    told.read()
+    first.read()
     add()
-    assert told.read() == [REPORT_SAID]
+    assert first.read() == [REPORT_SAID]
 
 
 def test_a_report_is_told_while_the_web_site_is_off(told):
@@ -976,6 +977,40 @@ def test_many_reports_in_one_pass_are_one_line(told):
         add()
     assert told.read() == [(
         "Feedback from a friend",
-        "Friends sent 40 chats as problem reports. Each is kept for 72 hours.",
+        "Friends sent 40 chats as problem reports. Each is kept for up to 72 hours.",
         False,
     )]
+
+
+def test_a_store_that_empties_and_refills_to_the_same_ids_is_still_told(first):
+    add, empty = report_store(first.door.home)
+    add(), add()
+    first.read()
+    empty()
+    add("2026-12-25T16:00:00+00:00"), add("2026-12-25T16:00:00+00:00")  # ids 1 and 2 again
+    assert first.read() == [REPORT_SAID[:1] + ("Friends sent 2 chats as problem reports. "
+                                              "Each is kept for up to 72 hours.", False)]
+
+
+def test_a_store_made_after_the_first_look_has_its_first_report_told(told):
+    told.read()  # no store yet
+    add, _ = report_store(told.door.home)
+    add()
+    assert told.read() == [REPORT_SAID]
+
+
+def test_an_unusable_cursor_tells_every_stored_report(first):
+    add, _ = report_store(first.door.home)
+    add()
+    first.read()
+    (first.door.home / ".local/state/pronis/senses/friend-reports.cursor").write_text("junk")
+    assert first.read() == [REPORT_SAID]
+
+
+def test_popups_past_the_hourly_cap_are_quiet_rows(told):
+    add, _ = report_store(told.door.home)
+    told.read()
+    for minute in range(4):
+        add()
+        told.read(now=1000.0 + 60 * minute, report_popups_per_hour=2)
+    assert [quiet for _, _, quiet in told.said] == [False, False, True, True]
