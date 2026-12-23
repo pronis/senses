@@ -6,6 +6,7 @@ import gzip
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import time
 from pathlib import Path
@@ -921,8 +922,6 @@ REPORT_SAID = (
 
 
 def report_store(home):
-    import sqlite3
-
     path = home / ".local/share/pronis/context/guest-reviews.sqlite3"
     path.parent.mkdir(parents=True, exist_ok=True)
     with sqlite3.connect(path) as db:
@@ -1014,3 +1013,15 @@ def test_popups_past_the_hourly_cap_are_quiet_rows(told):
         add()
         told.read(now=1000.0 + 60 * minute, report_popups_per_hour=2)
     assert [quiet for _, _, quiet in told.said] == [False, False, True, True]
+
+
+def test_the_last_told_report_expiring_before_a_newer_one_is_read_tells_it_once(first):
+    add, _ = report_store(first.door.home)
+    add("2026-12-20T09:00:00+00:00"), add("2026-12-20T10:00:00+00:00")
+    first.read()  # the first look: both already there
+    add("2026-12-23T11:00:00+00:00")
+    path = first.door.home / ".local/share/pronis/context/guest-reviews.sqlite3"
+    with sqlite3.connect(path) as db:
+        db.execute("DELETE FROM reviews WHERE rowid IN (1, 2)")  # expiry, oldest first
+    assert first.read() == [REPORT_SAID]
+    assert first.read() == [REPORT_SAID]  # the next pass adds nothing

@@ -327,7 +327,7 @@ class Web(Check):
                     sqlite3.connect(store.as_uri() + "?mode=ro", uri=True, timeout=2)
                 ) as db:
                     rows = db.execute("SELECT rowid, hour FROM reviews ORDER BY rowid").fetchall()
-        except (OSError, sqlite3.Error) as error:
+        except (OSError, ValueError, sqlite3.Error) as error:  # ValueError: a relative path
             log.warning("friend reports: the store could not be read: %s", error)
             return
         if seen is None:
