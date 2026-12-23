@@ -6,6 +6,7 @@ import gzip
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import time
 from pathlib import Path
@@ -905,3 +906,130 @@ def test_the_real_journalctl_accepts_what_the_check_asks_it(tmp_path):
 def test_the_arguments_never_ask_for_a_cursor_file_beside_since(tmp_path):
     with pytest.raises(ValueError):
         web.journal_argv(cursor=tmp_path / "c", since=5)
+
+
+# The table as context's `reviews.py` creates it: a report is kept there without its login.
+REVIEWS_TABLE = (
+    "CREATE TABLE reviews (question TEXT NOT NULL, answer TEXT NOT NULL, model TEXT NOT NULL, "
+    "app_version TEXT NOT NULL, hour TEXT NOT NULL, conversation TEXT NOT NULL DEFAULT '', "
+    "note TEXT NOT NULL DEFAULT '', flagged INTEGER)"
+)
+REPORT_SAID = (
+    "Feedback from a friend",
+    "A friend sent a chat as a problem report. It is kept for up to 72 hours.",
+    False,
+)
+
+
+def report_store(home):
+    path = home / ".local/share/pronis/context/guest-reviews.sqlite3"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(path) as db:
+        db.execute(REVIEWS_TABLE)
+
+    def add(hour="2026-12-22T15:00:00+00:00"):
+        with sqlite3.connect(path) as db:
+            db.execute(
+                "INSERT INTO reviews VALUES ('', '', 'Qwen4-35B-A3B', '', ?, '[]', "
+                "'The issue is with the approvals', 6)",
+                (hour,),
+            )
+
+    def empty():
+        with sqlite3.connect(path) as db:
+            db.execute("DELETE FROM reviews")
+
+    return add, empty
+
+
+def test_a_new_report_is_one_popup_that_names_no_one(first):
+    add, _ = report_store(first.door.home)
+    add()
+    assert first.read() == []  # the first look marks the reports already there
+    add()
+    assert first.read() == [REPORT_SAID]
+    assert first.read() == [REPORT_SAID]  # told once
+
+
+def test_a_report_after_the_store_emptied_is_still_told(first):
+    add, empty = report_store(first.door.home)
+    add(), add()
+    first.read()
+    empty()
+    first.read()
+    add()
+    assert first.read() == [REPORT_SAID]
+
+
+def test_a_report_is_told_while_the_web_site_is_off(told):
+    add, _ = report_store(told.door.home)
+    told.door.on(False)
+    told.read()
+    add()
+    assert told.read() == [REPORT_SAID]
+
+
+def test_many_reports_in_one_pass_are_one_line(told):
+    add, _ = report_store(told.door.home)
+    told.read()
+    for _ in range(40):
+        add()
+    assert told.read() == [(
+        "Feedback from a friend",
+        "Friends sent 40 chats as problem reports. Each is kept for up to 72 hours.",
+        False,
+    )]
+
+
+def test_a_store_that_empties_and_refills_to_the_same_ids_is_still_told(first):
+    add, empty = report_store(first.door.home)
+    add(), add()
+    first.read()
+    empty()
+    add("2026-12-25T16:00:00+00:00"), add("2026-12-25T16:00:00+00:00")  # ids 1 and 2 again
+    assert first.read() == [REPORT_SAID[:1] + ("Friends sent 2 chats as problem reports. "
+                                              "Each is kept for up to 72 hours.", False)]
+
+
+def test_a_store_made_after_the_first_look_has_its_first_report_told(told):
+    told.read()  # no store yet
+    add, _ = report_store(told.door.home)
+    add()
+    assert told.read() == [REPORT_SAID]
+
+
+def test_an_unusable_cursor_tells_every_stored_report(first):
+    add, _ = report_store(first.door.home)
+    add()
+    first.read()
+    (first.door.home / ".local/state/pronis/senses/friend-reports.cursor").write_text("junk")
+    assert first.read() == [REPORT_SAID]
+
+
+def test_popups_past_the_hourly_cap_are_quiet_rows(told):
+    add, _ = report_store(told.door.home)
+    told.read()
+    for minute in range(4):
+        add()
+        told.read(now=1000.0 + 60 * minute, report_popups_per_hour=2)
+    assert [quiet for _, _, quiet in told.said] == [False, False, True, True]
+
+
+def test_the_last_told_report_expiring_before_a_newer_one_is_read_tells_it_once(first):
+    add, _ = report_store(first.door.home)
+    add("2026-12-20T09:00:00+00:00"), add("2026-12-20T10:00:00+00:00")
+    first.read()  # the first look: both already there
+    add("2026-12-23T11:00:00+00:00")
+    path = first.door.home / ".local/share/pronis/context/guest-reviews.sqlite3"
+    with sqlite3.connect(path) as db:
+        db.execute("DELETE FROM reviews WHERE rowid IN (1, 2)")  # expiry, oldest first
+    assert first.read() == [REPORT_SAID]
+    assert first.read() == [REPORT_SAID]  # the next pass adds nothing
+
+
+def test_a_relative_report_store_path_is_a_warning_not_a_lost_pass(first, monkeypatch):
+    add, _ = report_store(first.door.home)
+    add()
+    monkeypatch.chdir(first.door.home)  # the relative path names a store that exists
+    monkeypatch.setenv("PRONIS_GUEST_REVIEWS", ".local/share/pronis/context/guest-reviews.sqlite3")
+    assert first.read() == []
