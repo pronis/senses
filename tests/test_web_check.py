@@ -1025,3 +1025,11 @@ def test_the_last_told_report_expiring_before_a_newer_one_is_read_tells_it_once(
         db.execute("DELETE FROM reviews WHERE rowid IN (1, 2)")  # expiry, oldest first
     assert first.read() == [REPORT_SAID]
     assert first.read() == [REPORT_SAID]  # the next pass adds nothing
+
+
+def test_a_relative_report_store_path_is_a_warning_not_a_lost_pass(first, monkeypatch):
+    add, _ = report_store(first.door.home)
+    add()
+    monkeypatch.chdir(first.door.home)  # the relative path names a store that exists
+    monkeypatch.setenv("PRONIS_GUEST_REVIEWS", ".local/share/pronis/context/guest-reviews.sqlite3")
+    assert first.read() == []
