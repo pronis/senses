@@ -905,3 +905,77 @@ def test_the_real_journalctl_accepts_what_the_check_asks_it(tmp_path):
 def test_the_arguments_never_ask_for_a_cursor_file_beside_since(tmp_path):
     with pytest.raises(ValueError):
         web.journal_argv(cursor=tmp_path / "c", since=5)
+
+
+# The table as context's `reviews.py` creates it: a report is kept there without its login.
+REVIEWS_TABLE = (
+    "CREATE TABLE reviews (question TEXT NOT NULL, answer TEXT NOT NULL, model TEXT NOT NULL, "
+    "app_version TEXT NOT NULL, hour TEXT NOT NULL, conversation TEXT NOT NULL DEFAULT '', "
+    "note TEXT NOT NULL DEFAULT '', flagged INTEGER)"
+)
+REPORT_SAID = (
+    "Feedback from a friend",
+    "A friend sent a chat as a problem report. It is kept for 72 hours.",
+    False,
+)
+
+
+def report_store(home):
+    import sqlite3
+
+    path = home / ".local/share/pronis/context/guest-reviews.sqlite3"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(path) as db:
+        db.execute(REVIEWS_TABLE)
+
+    def add():
+        with sqlite3.connect(path) as db:
+            db.execute(
+                "INSERT INTO reviews VALUES ('', '', 'Qwen4-35B-A3B', '', "
+                "'2026-12-22T15:00:00+00:00', '[]', 'The issue is with the approvals', 6)"
+            )
+
+    def empty():
+        with sqlite3.connect(path) as db:
+            db.execute("DELETE FROM reviews")
+
+    return add, empty
+
+
+def test_a_new_report_is_one_popup_that_names_no_one(told):
+    add, _ = report_store(told.door.home)
+    add()
+    assert told.read() == []  # the first look marks the reports already there
+    add()
+    assert told.read() == [REPORT_SAID]
+    assert told.read() == [REPORT_SAID]  # told once
+
+
+def test_a_report_after_the_store_emptied_is_still_told(told):
+    add, empty = report_store(told.door.home)
+    add(), add()
+    told.read()
+    empty()
+    told.read()
+    add()
+    assert told.read() == [REPORT_SAID]
+
+
+def test_a_report_is_told_while_the_web_site_is_off(told):
+    add, _ = report_store(told.door.home)
+    told.door.on(False)
+    told.read()
+    add()
+    assert told.read() == [REPORT_SAID]
+
+
+def test_many_reports_in_one_pass_are_one_line(told):
+    add, _ = report_store(told.door.home)
+    told.read()
+    for _ in range(40):
+        add()
+    assert told.read() == [(
+        "Feedback from a friend",
+        "Friends sent 40 chats as problem reports. Each is kept for 72 hours.",
+        False,
+    )]

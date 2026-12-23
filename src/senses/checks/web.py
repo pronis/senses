@@ -16,6 +16,7 @@ import math
 import os
 import re
 import socket
+import sqlite3
 import ssl
 import time
 import urllib.error
@@ -151,6 +152,10 @@ def _words(what: str, at: str) -> str:
     return f"Sign-in failed at {at}: {why}." if why else f"Sign-in failed at {at}."
 
 
+REPORT_BODY = "A friend sent a chat as a problem report. It is kept for 72 hours."
+REPORTS_BODY = "Friends sent {new} chats as problem reports. Each is kept for 72 hours."
+
+
 class Web(Check):
     id = "web"
     title = "Web door"
@@ -220,6 +225,8 @@ class Web(Check):
         self._state: dict | None = None
 
     def read(self, ctx: Context) -> Iterable[Reading]:
+        if ctx.say is not None:
+            self._tell_reports(ctx.say)
         site = _site()
         if not site or site.get("on") is not True:
             return [Reading({"site_on": 0})]
@@ -290,6 +297,45 @@ class Web(Check):
             log.warning("web sign-ins: the state could not be saved: %s", error)
             with contextlib.suppress(OSError):
                 temp.unlink(missing_ok=True)
+
+    def _tell_reports(self, say: Callable[..., bool]) -> None:
+        """One popup per chat a friend sent as a problem report, from any guest app or the site.
+        The store keeps a report without its login, so the line names no one. Its row ids only
+        grow, except after the store emptied: a cursor past every id then starts again at 0."""
+        data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+        store = data / "pronis/context/guest-reviews.sqlite3"
+        if not store.exists():
+            return
+        try:
+            uri = f"file:{store}?mode=ro"
+            with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=2)) as db:
+                ids = [row[0] for row in db.execute("SELECT rowid FROM reviews")]
+        except sqlite3.Error as error:
+            log.warning("friend reports: the store could not be read: %s", error)
+            return
+        cursor = state_path("friend-reports.cursor")
+        try:
+            seen = int(cursor.read_text()) if cursor.exists() else None
+        except (OSError, ValueError):
+            log.warning("friend reports: the cursor is unusable; reading starts afresh")
+            seen = None
+        top = max(ids, default=0)
+        if seen is None:
+            seen = top  # the first look: what is already there was sent before this check ran
+        elif ids and top < seen:
+            seen = 0
+        # One line a pass, however many arrived: the door takes hundreds an hour from one friend.
+        if new := len([i for i in ids if i > seen]):
+            body = REPORT_BODY if new == 1 else REPORTS_BODY.format(new=new)
+            if not say("Feedback from a friend", body, quiet=False):
+                return  # not saved: the next pass tells it again
+        try:
+            cursor.parent.mkdir(parents=True, exist_ok=True)
+            temp = cursor.with_suffix(".tmp")
+            temp.write_text(str(max(top, seen) if ids else seen))
+            temp.replace(cursor)
+        except OSError as error:
+            log.warning("friend reports: the cursor could not be saved: %s", error)
 
     def _tell_sign_ins(self, say: Callable[..., bool]) -> None:
         """One Activity line per sign-in attempt that names an address, read off the proxy's
