@@ -11,7 +11,10 @@ from senses.checks import Check, Context, Every, Metric, Reading, Rule, output
 
 #: A service that crashed again within this long is the same trouble, not a new one.
 SETTLED_S = 300.0
-PROPERTIES = "Id,Type,ActiveState,SubState,NRestarts,TriggeredBy,WantedBy,ConditionResult"
+PROPERTIES = (
+    "Id,Type,ActiveState,SubState,NRestarts,TriggeredBy,WantedBy,ConditionResult,"
+    "ExecMainStatus,RestartPreventExitStatus"
+)
 
 
 class Services(Check):
@@ -97,6 +100,14 @@ def units(shown: str) -> list[dict[str, str]]:
 
 
 def is_down(unit: dict[str, str]) -> bool:
+    # 127 is the shell finding no program. A unit that names it as a reason to stay stopped runs
+    # an optional app this box does not have (aw-sync without ActivityWatch): nothing is broken.
+    if (
+        unit.get("ExecMainStatus") == "127"
+        and "127" in unit.get("RestartPreventExitStatus", "").split()
+        and unit.get("ActiveState") == "failed"
+    ):
+        return False
     state = unit.get("ActiveState")
     if state == "failed" or unit.get("SubState") == "auto-restart":
         return True

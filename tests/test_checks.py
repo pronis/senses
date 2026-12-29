@@ -208,6 +208,7 @@ def unit(name, **over):
 
 
 STOPPED = {"ActiveState": "inactive", "SubState": "dead"}
+MISSING = {"ActiveState": "failed", "SubState": "failed", "ExecMainStatus": "127"}
 
 
 @pytest.mark.parametrize(
@@ -221,6 +222,10 @@ STOPPED = {"ActiveState": "inactive", "SubState": "dead"}
         (STOPPED | {"TriggeredBy": "pronis-whisper.socket"}, False),
         (STOPPED | {"WantedBy": ""}, False),
         (STOPPED | {"ConditionResult": "no"}, False),  # switched off by its own condition
+        # aw-sync on a box without ActivityWatch, as `systemctl show` prints it
+        (MISSING | {"RestartPreventExitStatus": "127"}, False),
+        (MISSING, True),  # a unit that does not expect its program to be missing
+        (MISSING | {"RestartPreventExitStatus": "127", "ExecMainStatus": "1"}, True),
     ],
 )
 def test_down_means_stopped_when_it_should_be_up(over, down):
