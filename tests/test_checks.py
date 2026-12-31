@@ -337,6 +337,29 @@ def test_a_service_repaired_by_a_reboot_is_not_called_down_for_the_night(monkeyp
     assert minutes(30, ActiveState="failed") == 1  # and its alert stands from the first read
 
 
+def test_a_service_is_judged_by_the_memory_it_really_holds(monkeypatch, tmp_path):
+    gb = 1024**3
+    names = ("pronis-window", "pronis-llama-server", "pronis-gone")
+    shown = "\n\n".join(unit(name, ControlGroup=f"/app/{name}.service") for name in names)
+    shown += "\n\n" + unit("pronis-off", ControlGroup="")
+    monkeypatch.setattr(
+        services, "output", lambda argv: shown if argv[0] == "systemctl" else ""
+    )
+    for name in names[:2]:
+        folder = tmp_path / "sys/fs/cgroup/app" / f"{name}.service"
+        folder.mkdir(parents=True)
+        (folder / "memory.stat").write_text(
+            f"anon {gb}\nfile {9 * gb}\nkernel {gb // 2}\nshmem {gb // 2}\nswapcached {gb}\n"
+        )
+        (folder / "memory.swap.current").write_text(f"{int(2.5 * gb)}\n")
+    values = {r.subject: r.values for r in Services().read(Context(root=tmp_path))}
+    assert values["pronis-window"]["held_gb"] == 3.5  # not the 9 GB of files, nor 1 GB twice
+    for other in ("pronis-llama-server", "pronis-gone", "pronis-off"):
+        assert "held_gb" not in values[other]
+    (rule,) = (rule for rule in Services.rules if rule.metric == "held_gb")
+    assert (rule.warn, rule.critical, rule.hold_s) == (3, 5, 600)
+
+
 def test_errors_are_counted_per_service(monkeypatch):
     line = '{"_SYSTEMD_USER_UNIT":"%s"}\n'
     printed = line % "pronis-a.service" * 3 + line % "init.scope" + "{}\n"
