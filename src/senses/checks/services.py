@@ -1,5 +1,5 @@
 """The system's own services: one that stopped or keeps restarting, one that logs error after
-error while looking fine, and one whose memory keeps growing."""
+error while looking fine, and one that holds too much memory."""
 
 from __future__ import annotations
 
@@ -17,8 +17,13 @@ PROPERTIES = (
     "Id,Type,ActiveState,SubState,NRestarts,TriggeredBy,WantedBy,ConditionResult,"
     "ExecMainStatus,RestartPreventExitStatus,ControlGroup"
 )
-#: These hold a model, gigabytes by design: no one size is too much for them.
-HOLDS_A_MODEL = ("pronis-llama", "pronis-whisper", "pronis-rpc-worker")
+#: No one size is too much for these: the first three hold a model, and a background job may need
+#: gigabytes for a while (the scheduler starts one only when its usual peak fits).
+LARGE_BY_DESIGN = (
+    "pronis-llama", "pronis-whisper", "pronis-rpc-worker", "pronis-scheduler", "pronis-job-",
+)  # fmt: skip
+#: Below this a service has nothing to report, and the panel only counts it.
+WORTH_SHOWING_GB = 1.0
 
 
 class Services(Check):
@@ -26,7 +31,7 @@ class Services(Check):
     title = "Background services"
     about = (
         "Services that stopped or keep restarting, the errors each logged in an hour, and the "
-        "memory each holds."
+        "memory held by each that holds 1 GB or more."
     )
     interval_s = 30.0
     metrics = {
@@ -80,7 +85,7 @@ class Services(Check):
             values = {"down_min": minutes}
             if logged is not None:
                 values["errors_h"] = logged.get(name, 0)
-            if (gb := held(ctx.root, unit)) is not None:
+            if (gb := held(ctx.root, unit)) is not None and gb >= WORTH_SHOWING_GB:
                 values["held_gb"] = gb
             readings.append(Reading(values, subject=name.removesuffix(".service")))
         return [*readings, Reading({"down": down})]
@@ -116,15 +121,17 @@ def units(shown: str) -> list[dict[str, str]]:
 
 def held(root: Path, unit: dict[str, str]) -> float | None:
     """GB a service holds in RAM and swap. The files it read are left out, since the kernel drops
-    those by itself, and a page that is in RAM and in swap at once counts once."""
+    those by itself. A page that is in RAM and in swap at once counts once, and so does one that
+    swap keeps compressed in RAM."""
     group = unit.get("ControlGroup", "").lstrip("/")
-    if not group or unit["Id"].startswith(HOLDS_A_MODEL):
+    if not group or unit["Id"].startswith(LARGE_BY_DESIGN):
         return None
     folder = root / "sys/fs/cgroup" / group
     stat = fields(folder / "memory.stat")
     try:
         swap = int((folder / "memory.swap.current").read_text())
-        size = stat["anon"] + stat["shmem"] + stat["kernel"] + swap - stat.get("swapcached", 0)
+        twice = stat.get("swapcached", 0) + stat.get("zswap", 0)
+        size = stat["anon"] + stat["shmem"] + stat["kernel"] + swap - twice
     except (OSError, ValueError, KeyError):
         return None
     return size / 1024**3
