@@ -55,7 +55,7 @@ The machine adapter also runs the health checks: each reads a few numbers, the r
 | `disk` | free space per disk, days until full, NVMe temperature | under 10% free | under 5% or 10 GB, or full within 3 days |
 | `memory` | available RAM and swap, time every program stood still, programs closed by earlyoom or the kernel | RAM under 15% and swap under 20% for a minute | a program closed, or 10% of a minute stalled |
 | `heat` | processor temperature and load | 90 °C for 2 minutes | 95 °C for 2 minutes |
-| `services` | Pronis units stopped or restarting, errors each logged in an hour | down for a minute, or 100 errors | down for 10 minutes |
+| `services` | Pronis units stopped or restarting, errors each logged in an hour, memory each holds from 1 GB up (RAM and swap; not the ones that run a model or a background job) | down for a minute, 100 errors, or 3 GB held for 10 minutes | down for 10 minutes, or 5 GB held for 10 minutes |
 | `graphics` | an awake NVIDIA card's temperature, use and memory; an Intel chip's use | 87 °C for 2 minutes | 93 °C for 2 minutes |
 | `network` | delay and lost packets to the router and to one outside address, link speed, Wi-Fi signal | 3% lost for 11 minutes, or 3 times the usual delay for 5 | no connection for 2 minutes |
 | `speed`, off by default | a download and an upload once a day, up to three times a day until five results exist | half the usual, twice in a row | none |
@@ -65,7 +65,7 @@ The machine adapter also runs the health checks: each reads a few numbers, the r
 
 The percentage and days lines of `disk` count only while less than 100 GB is free, the 10 GB line only while less than 10% is, and a partition under 20 GB gets no days. A limit moved to alert sooner than the shipped one counts without such a second condition. A number this computer cannot give is left out, never guessed. `PRONIS_MACHINE_RAM_HIGH_PCT` and `PRONIS_MACHINE_CPU_HOT_C`, when set, move the memory and heat warnings too.
 
-An alert clears once its number is back past the line by a margin, or once the check has answered without that number for 5 minutes. A check that gets no answer leaves its alert standing. It is notified when it opens and when it turns critical, then at most every 6 hours (disk and service errors: every 24). One that comes back within an hour of ending keeps that wait; after a longer quiet it is notified anew. More than three new ones of one kind are a single notice. Snoozed or expected, it stays quiet up to the level it had, so a warning waved away still speaks up once critical.
+An alert clears once its number is back past the line by a margin, or once the check has answered without that number for 5 minutes. A check that gets no answer leaves its alert standing. It is notified when it opens and when it turns critical, then at most every 6 hours (disk, service errors and service memory: every 24). One that comes back within an hour of ending keeps that wait; after a longer quiet it is notified anew. More than three new ones of one kind are a single notice. Snoozed or expected, it stays quiet up to the level it had, so a warning waved away still speaks up once critical.
 
 **To add a check,** subclass `senses.checks.Check`: an `id`, a `title`, its `metrics`, its `rules` and a `read(ctx)` that returns one `Reading` per disk, service or container it looked at. Holding, clearing, reminders, history and the panel row come with it.
 

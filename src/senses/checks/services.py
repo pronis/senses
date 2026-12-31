@@ -1,30 +1,43 @@
-"""The system's own services: one that stopped or keeps restarting, and one that logs error after
-error while looking fine."""
+"""The system's own services: one that stopped or keeps restarting, one that logs error after
+error while looking fine, and one that holds too much memory."""
 
 from __future__ import annotations
 
 import json
 from collections import Counter
 from collections.abc import Iterable
+from pathlib import Path
 
 from senses.checks import Check, Context, Every, Metric, Reading, Rule, output
+from senses.checks.memory import fields
 
 #: A service that crashed again within this long is the same trouble, not a new one.
 SETTLED_S = 300.0
 PROPERTIES = (
     "Id,Type,ActiveState,SubState,NRestarts,TriggeredBy,WantedBy,ConditionResult,"
-    "ExecMainStatus,RestartPreventExitStatus"
+    "ExecMainStatus,RestartPreventExitStatus,ControlGroup"
 )
+#: No one size is too much for these: the first three hold a model, and a background job may need
+#: gigabytes for a while (the scheduler starts one only when its usual peak fits).
+LARGE_BY_DESIGN = (
+    "pronis-llama", "pronis-whisper", "pronis-rpc-worker", "pronis-scheduler", "pronis-job-",
+)  # fmt: skip
+#: Below this a service has nothing to report, and the panel only counts it.
+WORTH_SHOWING_GB = 1.0
 
 
 class Services(Check):
     id = "services"
     title = "Background services"
-    about = "Services that stopped or keep restarting, and the errors each logged in an hour."
+    about = (
+        "Services that stopped or keep restarting, the errors each logged in an hour, and the "
+        "memory held by each that holds 1 GB or more."
+    )
     interval_s = 30.0
     metrics = {
         "down_min": Metric("Down for", "min", keep=False),
         "errors_h": Metric("Errors in an hour", "", keep=False),
+        "held_gb": Metric("Memory held", "GB", keep=False),
         "down": Metric("Services down"),
     }
     rules = (
@@ -37,6 +50,11 @@ class Services(Check):
             "errors_h", "A background service keeps failing at something",
             "{subject} logged {errors_h:.0f} errors in an hour",
             warn=100, margin=50, alert="errors", remind_s=24 * 3600,
+        ),
+        Rule(
+            "held_gb", "A background service holds too much memory",
+            "{subject} holds {held_gb:.1f} GB, RAM and swap together",
+            warn=3, critical=5, margin=0.5, hold_s=600, alert="memory", remind_s=24 * 3600,
         ),
     )  # fmt: skip
 
@@ -67,6 +85,8 @@ class Services(Check):
             values = {"down_min": minutes}
             if logged is not None:
                 values["errors_h"] = logged.get(name, 0)
+            if (gb := held(ctx.root, unit)) is not None and gb >= WORTH_SHOWING_GB:
+                values["held_gb"] = gb
             readings.append(Reading(values, subject=name.removesuffix(".service")))
         return [*readings, Reading({"down": down})]
 
@@ -97,6 +117,24 @@ def units(shown: str) -> list[dict[str, str]]:
     blocks = (block.splitlines() for block in shown.strip().split("\n\n"))
     parsed = (dict(line.split("=", 1) for line in block if "=" in line) for block in blocks)
     return [unit for unit in parsed if unit.get("Id")]
+
+
+def held(root: Path, unit: dict[str, str]) -> float | None:
+    """GB a service holds in RAM and swap. The files it read are left out, since the kernel drops
+    those by itself. A page that is in RAM and in swap at once counts once, and so does one that
+    swap keeps compressed in RAM."""
+    group = unit.get("ControlGroup", "").lstrip("/")
+    if not group or unit["Id"].startswith(LARGE_BY_DESIGN):
+        return None
+    folder = root / "sys/fs/cgroup" / group
+    stat = fields(folder / "memory.stat")
+    try:
+        swap = int((folder / "memory.swap.current").read_text())
+        twice = stat.get("swapcached", 0) + stat.get("zswap", 0)
+        size = stat["anon"] + stat["shmem"] + stat["kernel"] + swap - twice
+    except (OSError, ValueError, KeyError):
+        return None
+    return size / 1024**3
 
 
 def is_down(unit: dict[str, str]) -> bool:
