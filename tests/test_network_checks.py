@@ -414,12 +414,35 @@ def test_far_more_than_usual_has_to_last_and_to_be_much(tmp_path):
     assert (upload["down_x"], upload["up_x"]) == (pytest.approx(10), pytest.approx(40))
     # What usual is, so the panel can say how much its line is (never under LEAST_USUAL).
     assert (upload["down_usual_mbps"], upload["up_usual_mbps"]) == (0.1, 0.2)
-    assert raised(check, upload, 840) == {}
-    assert raised(check, upload, 900) == {"up_x": 1}
+    assert raised(check, rate(down=1, up=1.5), 840) == {}
+    assert raised(check, rate(down=1, up=1.5), 900) == {"up_x": 1}
     assert raised(check, rate(down=2, up=1.4), 7200) == {}  # twice little is little
     usual["up_mbps"] = 4
     assert raised(check, rate(down=1, up=8), 1800) == {"up_x": 1}  # twice what is usual
     assert raised(check, rate(down=1, up=7.9), 1800) == {}
+
+
+@pytest.mark.parametrize(("mbps", "minutes"), [(1.5, 15), (3, 7.5), (6, 3.75), (60, 0)])
+def test_the_faster_it_sends_the_sooner_it_is_told(mbps, minutes):
+    (rule,) = (rule for rule in Traffic.rules if rule.metric == "up_x")
+    latch, step = Latch(), 7.5
+    latch.update(rule, {1: 2, 2: None}, {"up_x": 1, "up_mbps": 0.2}, 0)
+    now = 0.0
+    while not latch.level:
+        now += step
+        latch.update(rule, {1: 2, 2: None}, {"up_x": 50, "up_mbps": mbps}, now)
+    assert now == pytest.approx(minutes * 60, abs=30)
+    latch.update(rule, {1: 2, 2: None}, {"up_x": 1, "up_mbps": 0.2}, now + step)
+    assert not latch.level  # and over as soon as it stops
+
+
+def test_time_without_a_figure_does_not_count_as_sending():
+    (rule,) = (rule for rule in Traffic.rules if rule.metric == "up_x")
+    latch, lines = Latch(), {1: 2, 2: None}
+    latch.update(rule, lines, {"up_x": 1, "up_mbps": 0.2}, 0)
+    latch.update(rule, lines, {}, 60)
+    latch.update(rule, lines, {"up_x": 50, "up_mbps": 6}, 3600)
+    assert not latch.level
 
 
 USER_UNITS = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/"
@@ -461,11 +484,11 @@ def test_the_alert_names_the_program_that_sent_most_of_it(tmp_path, monkeypatch)
         )  # fmt: skip
         moved(tmp_path, "eth0", 0, minute * 20 * mb)
         runner.tick({}, now=100.0 + 60 * minute, at=time.time())
-        assert bool(told) == (minute >= 16)  # the first rate is a minute in, then 15 more
+        # 2.7 Mbit/s is 1.8 times the line: 15 minutes are over after 8.4, from the first rate on.
+        assert bool(told) == (minute >= 10)
 
     assert told == [
-        "It sends 2.7 Mbit/s, 13 times what is usual at this time, and has sent far more than "
-        "usual for at least a quarter of an hour. Most of it: pronis-context"
+        "It sends 2.7 Mbit/s, 13 times what is usual at this time. Most of it: pronis-context"
     ]
     # Three at most, largest first; one that is no service and not installed gives no name.
     shown = {r.subject: r.values for r in runner._watches["traffic"].readings if r.subject}

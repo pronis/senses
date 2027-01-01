@@ -25,7 +25,8 @@ from senses.state import state_path
 VISITORS = "myst*"
 #: Usual is never taken for less than this, or the first web page at a quiet hour is 100 times it.
 LEAST_USUAL = 0.1
-#: Far more than usual for this long is told, and so is who sent most of it in that time.
+#: Sending far more than usual is told after this long at its line (about 170 MB), and sooner the
+#: faster it goes: a copy of everything leaves at full speed. The sender is sought as far back.
 LASTS_MIN = 15
 #: The programs that send the most, shown from this rate up.
 SHOWN, WORTH_SHOWING_MBPS = 3, 0.1
@@ -79,7 +80,8 @@ class Traffic(Check):
     about = (
         "What this computer receives and sends. What a Mysterium node passes on for others is "
         "taken out and shown apart. What a model box plugged in here downloads is not measured: "
-        "each finished download is counted by its size."
+        "each finished download is counted by its size. The faster this computer sends, the sooner "
+        "it alerts."
     )
     learns = True
     metrics = {
@@ -109,10 +111,9 @@ class Traffic(Check):
     rules = (
         Rule(
             "up_x", "This computer is sending far more than usual",
-            "It sends {up_mbps:.1f} Mbit/s, {up_x:.0f} times what is usual at this time, and has "
-            "sent far more than usual for at least a quarter of an hour{most}",
+            "It sends {up_mbps:.1f} Mbit/s, {up_x:.0f} times what is usual at this time{most}",
             warn=2, margin=0.5, hold_s=LASTS_MIN * 60, also=("up_mbps", 1.5), alert="up",
-            usual="up_usual_mbps", usual_of="up_mbps",
+            usual="up_usual_mbps", usual_of="up_mbps", sooner=True,
         ),
         Rule(
             "down_x", "This computer is receiving far more than usual",

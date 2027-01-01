@@ -48,7 +48,8 @@ class Rule:
     `person_sets` is a warning no default fits (a data allowance): it is off until the person sets
     it. `usual` names the figure that holds what is usual for a ratio's metric, so the panel can
     say what the line comes to in the figure's own unit; `usual_of` is the metric that usual is
-    learned for, which the person may set by hand instead.
+    learned for, which the person may set by hand instead. With `sooner`, `hold_s` is the wait at
+    the line of `also`, and it shrinks as that number grows: twice the line, half the wait.
     """
 
     metric: str
@@ -67,6 +68,7 @@ class Rule:
     person_sets: bool = False
     usual: str = ""
     usual_of: str = ""
+    sooner: bool = False
 
 
 @dataclass(frozen=True)
@@ -187,7 +189,7 @@ def _judgeable(check: Check) -> None:
     numbers = [check.interval_s, check.timeout_s]
     flags = [check.on_by_default, check.learns, check.picks]
     flags += [flag for metric in check.metrics.values() for flag in (metric.keep, metric.daily)]
-    flags += [flag for rule in check.rules for flag in (rule.below, rule.person_sets)]
+    flags += [flag for rule in check.rules for flag in (rule.below, rule.person_sets, rule.sooner)]
     figures = set()
     for rule in check.rules:
         words += [rule.metric, rule.title, rule.text, rule.alert, rule.usual, rule.usual_of]

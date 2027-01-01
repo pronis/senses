@@ -56,6 +56,8 @@ class Latch:
     #: Since when, and in how many answers running, the figure has been missing.
     gone_since: float = 0.0
     missed: int = 0
+    #: When the last figure came, for a wait that counts how much and not only how long.
+    read_at: float | None = None
 
     @property
     def level(self) -> int:
@@ -69,6 +71,7 @@ class Latch:
         value = values.get(rule.metric)
         other = values.get(rule.also[0]) if rule.also else None
         if value is None:
+            self.read_at = None  # nobody knows how much went by meanwhile
             self.gone_since = self.gone_since if self.missed else now
             self.missed += 1
             if self.missed > 1:
@@ -78,6 +81,7 @@ class Latch:
                         self._drop(level)
             return
         self.missed = 0
+        passed, self.read_at = now - (now if self.read_at is None else self.read_at), now
         sign = -1 if rule.below else 1
         shipped = {WARN: rule.warn, CRITICAL: rule.critical}
         for level, line in lines.items():
@@ -96,6 +100,9 @@ class Latch:
                 gone = gone or sign * other < sign * second - ALSO_SLACK * abs(second)
             if reached:
                 self.since.setdefault(level, now)
+                if rule.sooner and rule.also and other is not None:
+                    # Time at three times the line counts three times.
+                    self.since[level] -= passed * max(0.0, other / rule.also[1] - 1)
             elif gone:
                 self._drop(level)
             if level in self.since and now - self.since[level] >= rule.hold_s:
