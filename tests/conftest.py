@@ -13,6 +13,8 @@ def home(tmp_path_factory, monkeypatch):
     monkeypatch.setenv("HOME", str(home))
     # Context is never asked for the model boxes of the computer running the tests.
     monkeypatch.setattr("senses.checks.traffic.installed_on_boxes", lambda: None)
+    # Nor is the kernel for the connections of its programs.
+    monkeypatch.setattr("senses.checks.senders.output", lambda argv: None)
     return home
 
 

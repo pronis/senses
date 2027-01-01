@@ -8,6 +8,7 @@ import os
 import time
 import urllib.error
 import urllib.request
+from collections import Counter, deque
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,7 @@ from typing import Any
 from senses import settings
 from senses.checks import Check, Context, Metric, Reading, Rule
 from senses.checks.network import TIMES
+from senses.checks.senders import Senders
 from senses.checks.wire import counted, default_route, only_ipv6
 from senses.state import state_path
 
@@ -23,6 +25,10 @@ from senses.state import state_path
 VISITORS = "myst*"
 #: Usual is never taken for less than this, or the first web page at a quiet hour is 100 times it.
 LEAST_USUAL = 0.1
+#: Far more than usual for this long is told, and so is who sent most of it in that time.
+LASTS_MIN = 15
+#: The programs that send the most, shown from this rate up.
+SHOWN, WORTH_SHOWING_MBPS = 3, 0.1
 #: This month's totals in GB, kept across restarts: what the kernel counts starts again at zero.
 MONTH = ("month_down_gb", "month_up_gb", "month_visitors_gb", "month_boxes_gb")
 #: Today's, kept the same way. The history keeps each day's last value, for a bar a day.
@@ -96,16 +102,17 @@ class Traffic(Check):
         "day_boxes_gb": Metric(
             "Downloaded by a model box today, finished downloads by size", "GB", daily=True
         ),
+        "program_up_mbps": Metric("Sending, by", "Mbit/s", keep=False),
         # What a data allowance counts: everything the line carried, both ways.
         "day_line_gb": Metric("Carried by the line today", "GB", daily=True),
     }
     rules = (
         Rule(
             "up_x", "This computer is sending far more than usual",
-            "It has sent {up_mbps:.0f} Mbit/s for half an hour, {up_x:.0f} times what is usual at "
-            "this time",
-            warn=2, margin=0.5, hold_s=1800, also=("up_mbps", 3), alert="up", usual="up_usual_mbps",
-            usual_of="up_mbps",
+            "It sends {up_mbps:.1f} Mbit/s, {up_x:.0f} times what is usual at this time, and has "
+            "sent far more than usual for at least a quarter of an hour{most}",
+            warn=2, margin=0.5, hold_s=LASTS_MIN * 60, also=("up_mbps", 1.5), alert="up",
+            usual="up_usual_mbps", usual_of="up_mbps",
         ),
         Rule(
             "down_x", "This computer is receiving far more than usual",
@@ -124,6 +131,8 @@ class Traffic(Check):
     def __init__(self) -> None:
         self._before: tuple[float, str, dict[str, tuple[int, int]]] | None = None
         self._totals: dict[str, Any] | None = None
+        self._senders = Senders()
+        self._sent: deque[tuple[int, Counter[str]]] = deque(maxlen=LASTS_MIN)
         self._boxes_at: float | None = None
         self._changed = False  # the boxes' list changed, to be saved with the totals
 
@@ -143,6 +152,7 @@ class Traffic(Check):
             name: count for name in (route.device, *visitors) if (count := counted(ctx.root, name))
         }
         before, self._before = self._before, (ctx.now, route.device, counts)
+        programs = self._senders(ctx.root, route)
         # The first reading has nothing to be compared with, and one after a change of cable
         # or a device that started again at zero would be nonsense.
         if before is None or before[1] != route.device or ctx.now <= before[0]:
@@ -177,7 +187,21 @@ class Traffic(Check):
             if usual is not None:
                 values[times] = values[metric] / max(usual, LEAST_USUAL)
                 values[metric.replace("_mbps", "_usual_mbps")] = max(usual, LEAST_USUAL)
-        return [Reading(values)]
+        self._sent.append((own[1], programs))
+        rates = [(name, sent * 8e-6 / seconds) for name, sent in programs.most_common(SHOWN)]
+        return [
+            Reading(values, facts={"most": self._most()}),
+            *(
+                Reading({"program_up_mbps": rate}, subject=name) for name, rate in rates
+                if rate >= WORTH_SHOWING_MBPS
+            ),
+        ]  # fmt: skip
+
+    def _most(self) -> str:
+        """Who sent at least half of it, in the words that end the alert, or nothing."""
+        total = sum((programs for _, programs in self._sent), Counter())
+        name, sent = next(iter(total.most_common(1)), ("", 0))
+        return f". Most of it: {name}" if 2 * sent >= sum(up for up, _ in self._sent) > 0 else ""
 
     def _downloaded(self, now: float) -> int:
         """Bytes the model boxes finished downloading since they were last asked: the size of
