@@ -45,10 +45,12 @@ class Rule:
     the number is back past the line by `margin`, so a reading hovering at a line neither
     flaps nor restarts the wait. `also` is a second number that must be on the bad side of its
     own line too, in the same direction; a line the person moved to alert sooner does without it.
+    That line is a number, or the name of the figure that holds it on this computer.
     `person_sets` is a warning no default fits (a data allowance): it is off until the person sets
     it. `usual` names the figure that holds what is usual for a ratio's metric, so the panel can
     say what the line comes to in the figure's own unit; `usual_of` is the metric that usual is
-    learned for, which the person may set by hand instead.
+    learned for, which the person may set by hand instead. With `sooner`, `hold_s` is the wait at
+    the lines, and it shrinks as the numbers pass them: twice past both, half the wait.
     """
 
     metric: str
@@ -59,7 +61,7 @@ class Rule:
     below: bool = False
     margin: float = 0.0
     hold_s: float = 0.0
-    also: tuple[str, float] | None = None
+    also: tuple[str, float | str] | None = None
     #: Rules of one check that share a name raise one alert between them.
     alert: str = ""
     #: The least time between two notices about the same alert.
@@ -67,6 +69,7 @@ class Rule:
     person_sets: bool = False
     usual: str = ""
     usual_of: str = ""
+    sooner: bool = False
 
 
 @dataclass(frozen=True)
@@ -187,7 +190,7 @@ def _judgeable(check: Check) -> None:
     numbers = [check.interval_s, check.timeout_s]
     flags = [check.on_by_default, check.learns, check.picks]
     flags += [flag for metric in check.metrics.values() for flag in (metric.keep, metric.daily)]
-    flags += [flag for rule in check.rules for flag in (rule.below, rule.person_sets)]
+    flags += [flag for rule in check.rules for flag in (rule.below, rule.person_sets, rule.sooner)]
     figures = set()
     for rule in check.rules:
         words += [rule.metric, rule.title, rule.text, rule.alert, rule.usual, rule.usual_of]
@@ -201,7 +204,10 @@ def _judgeable(check: Check) -> None:
         if rule.also:
             metric, line = rule.also
             figures.add(metric)
-            numbers.append(line)
+            if isinstance(line, str):
+                figures.add(line)
+            else:
+                numbers.append(line)
     for flag in flags:
         if not isinstance(flag, bool):
             raise ValueError(f"the check {check.id} has {flag!r} where yes or no belongs")

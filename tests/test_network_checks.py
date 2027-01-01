@@ -390,7 +390,7 @@ def test_what_a_node_passes_on_for_others_is_not_this_computers_use(tmp_path):
     moved(tmp_path, "myst1", 0, 15 * mb)  # came since
     values = only(check, Context(root=tmp_path, now=160))
     assert values == {
-        "down_mbps": pytest.approx(4), "up_mbps": pytest.approx(2),
+        "down_mbps": pytest.approx(4), "up_mbps": pytest.approx(2), "up_busy_mbps": 1.5,
         "visitors_mbps": pytest.approx(10),
         "month_down_gb": 0.03, "month_up_gb": 0.015, "month_visitors_gb": 0.075,
         "day_down_gb": 0.03, "day_up_gb": 0.015, "day_visitors_gb": 0.075,
@@ -414,12 +414,147 @@ def test_far_more_than_usual_has_to_last_and_to_be_much(tmp_path):
     assert (upload["down_x"], upload["up_x"]) == (pytest.approx(10), pytest.approx(40))
     # What usual is, so the panel can say how much its line is (never under LEAST_USUAL).
     assert (upload["down_usual_mbps"], upload["up_usual_mbps"]) == (0.1, 0.2)
-    assert raised(check, upload, 1740) == {}
-    assert raised(check, upload, 1800) == {"up_x": 1}
-    assert raised(check, rate(down=2, up=2.5), 7200) == {}  # twice little is little
+    assert raised(check, rate(down=1, up=1.5), 840) == {}
+    assert raised(check, rate(down=1, up=1.5), 900) == {"up_x": 1}
+    assert raised(check, rate(down=2, up=1.4), 7200) == {}  # twice little is little
     usual["up_mbps"] = 4
     assert raised(check, rate(down=1, up=8), 1800) == {"up_x": 1}  # twice what is usual
     assert raised(check, rate(down=1, up=7.9), 1800) == {}
+
+
+@pytest.mark.parametrize(("mbps", "minutes"), [(1.5, 15), (3, 7.5), (6, 3.75), (60, 0)])
+def test_the_faster_it_sends_the_sooner_it_is_told(mbps, minutes):
+    (rule,) = (rule for rule in Traffic.rules if rule.metric == "up_x")
+    latch, step = Latch(), 7.5
+    quiet = {"up_x": 1, "up_mbps": 0.2, "up_busy_mbps": 1.5}
+    latch.update(rule, {1: 2, 2: None}, quiet, 0)
+    now = 0.0
+    while not latch.level:
+        now += step
+        latch.update(rule, {1: 2, 2: None}, {**quiet, "up_x": 500, "up_mbps": mbps}, now)
+    assert now == pytest.approx(minutes * 60, abs=30)
+    latch.update(rule, {1: 2, 2: None}, quiet, now + step)
+    assert not latch.level  # and over as soon as it stops
+
+
+def test_time_without_a_figure_does_not_count_as_sending():
+    (rule,) = (rule for rule in Traffic.rules if rule.metric == "up_x")
+    latch, lines = Latch(), {1: 2, 2: None}
+    latch.update(rule, lines, {"up_x": 1, "up_mbps": 0.2, "up_busy_mbps": 1.5}, 0)
+    latch.update(rule, lines, {}, 60)
+    latch.update(rule, lines, {"up_x": 50, "up_mbps": 6, "up_busy_mbps": 1.5}, 3600)
+    assert not latch.level
+
+
+@pytest.mark.parametrize(
+    ("values", "seconds"),
+    [
+        # Busy is 10 here: three times that is told in 5 minutes, and 9 never is.
+        ({"up_x": 50, "up_mbps": 10, "up_busy_mbps": 10}, 900),
+        ({"up_x": 50, "up_mbps": 30, "up_busy_mbps": 10}, 300),
+        ({"up_x": 50, "up_mbps": 9, "up_busy_mbps": 10}, None),
+        # Usual is 20 here, so 40 is the line: far past busy makes it no sooner.
+        ({"up_x": 2, "up_mbps": 40, "up_busy_mbps": 10}, 900),
+        ({"up_x": 4, "up_mbps": 80, "up_busy_mbps": 10}, 480),
+    ],
+)
+def test_how_soon_it_is_told_is_against_this_computers_own_line(values, seconds):
+    check = Traffic()
+    if seconds is None:
+        assert raised(check, values, 7200) == {}
+        return
+    assert raised(check, values, seconds) == {"up_x": 1}
+    assert raised(check, values, seconds - 60) == {}
+
+
+@pytest.mark.parametrize(
+    ("minutes", "busy"),
+    [
+        ([0.1] * 2000, 1.5),  # twice very little is very little
+        ([0.1] * 1900 + [12.0] * 100, 12.0),  # often busy
+        ([0.1] * 1995 + [60.0] * 5, 1.5),  # one upload of five minutes is not often
+        ([12.0] * 1439, 1.5),  # not a day's worth yet
+        ([], 1.5),
+    ],
+)
+def test_busy_is_what_this_computer_passes_one_minute_in_a_hundred(tmp_path, minutes, busy):
+    connected(tmp_path)
+    check, asked = Traffic(), []
+
+    def past(*what):
+        asked.append(what)
+        return list(enumerate(minutes))
+
+    for now in (0, 60, 120, 3600, 3720):
+        moved(tmp_path, "eth0", now, now)
+        values = only(check, Context(root=tmp_path, now=now, past=past))
+    assert values["up_busy_mbps"] == busy
+    # A minute each, and once an hour: it is two weeks of rows.
+    assert asked == [("up_mbps", "", 336, 20160)] * 2
+
+
+USER_UNITS = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/"
+#: What `ss -tinpOH state established` prints, cut short after the count.
+SS = """\
+0      0      192.0.2.1:55042  198.51.100.9:22000 users:(("syncthing",pid=10,fd=87)) cubic rto:234 bytes_sent:{sync} bytes_retrans:157 bytes_acked:5
+0      0      [2001:db8::2]:37262  [2001:db8:1::3]:443 users:(("pronis-context",pid=11,fd=26)) cubic bytes_sent:{door} bytes_acked:5
+0      0      192.0.2.6:40000  203.0.113.4:443 users:(("git-remote-http",pid=12,fd=3)) cubic bytes_sent:{git} bytes_acked:5
+0      0      192.0.2.6:40001  203.0.113.5:443 users:(("Your bank: call",pid=13,fd=3)) cubic bytes_sent:{own} bytes_acked:5
+0      0      192.0.2.6:38613  203.0.113.9:4222 cubic bytes_sent:{near} bytes_acked:5
+0      0      127.0.0.1:44016      127.0.0.1:18701 users:(("strix",pid=13,fd=6)) cubic bytes_sent:{near} bytes_acked:5
+0      0      [::ffff:127.0.0.1]:1 [::ffff:127.0.0.1]:2 users:(("strix",pid=13,fd=7)) cubic bytes_sent:{near} bytes_acked:5
+0      0      172.17.0.1:5000      172.17.0.5:3000 users:(("strix",pid=13,fd=8)) cubic bytes_sent:{near} bytes_acked:5
+"""  # noqa: E501
+
+
+def test_the_alert_names_the_program_that_sent_most_of_it(tmp_path, monkeypatch):
+    connected(tmp_path, ROUTES + "docker0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0\n")
+    for pid, unit, exe in (
+        (10, "syncthing.service", "/home/sam/.local/bin/syncthing"),
+        (11, "pronis-context.service", "/home/sam/.venv/bin/python"),
+        (12, "app-Terminal-77.scope", "/usr/lib/git-core/git-remote-http"),
+        (13, "tmux-spawn-1.scope", "/home/sam/strix"),
+    ):
+        write(tmp_path, f"proc/{pid}/cgroup", f"1:net_cls:/\n{USER_UNITS}{unit}\n")
+        (tmp_path / f"proc/{pid}/exe").symlink_to(exe)
+    check, mb, printed = Traffic(), 10**6, {}
+    monkeypatch.setattr("senses.checks.senders.output", lambda argv: SS.format(**printed))
+    told = []
+    runner = Runner(
+        [check], History(tmp_path / "h.db"), tmp_path / "senses.json", root=tmp_path,
+        notify=lambda alert: told.append(alert["text"]) or True, start=lambda job: job(),
+    )  # fmt: skip
+    monkeypatch.setattr(runner, "_usual", lambda _: lambda metric, subject: 0.2)
+    for minute in range(18):
+        printed.update(
+            sync=5 * mb + minute * mb, door=70 * mb + minute * 12 * mb,
+            git=minute * 2 * mb, own=minute * 3 * mb, near=minute * 900 * mb,
+        )  # fmt: skip
+        moved(tmp_path, "eth0", 0, minute * 20 * mb)
+        runner.tick({}, now=100.0 + 60 * minute, at=time.time())
+        # 2.7 Mbit/s is 1.8 times the line: 15 minutes are over after 8.4, from the first rate on.
+        assert bool(told) == (minute >= 10)
+
+    assert told == [
+        "It sends 2.7 Mbit/s, 13 times what is usual at this time. Most of it: pronis-context"
+    ]
+    # Three at most, largest first; one that is no service and not installed gives no name.
+    shown = {r.subject: r.values for r in runner._watches["traffic"].readings if r.subject}
+    assert list(shown) == ["pronis-context", "programs in your own folders", "git-remote-http"]
+    assert shown["pronis-context"] == {"program_up_mbps": pytest.approx(1.6)}
+
+
+def test_no_program_is_named_for_what_none_of_them_sent(tmp_path, monkeypatch):
+    connected(tmp_path)
+    check, printed = Traffic(), {"sync": 0, "door": 0, "git": 0, "own": 0, "near": 0}
+    monkeypatch.setattr("senses.checks.senders.output", lambda argv: SS.format(**printed))
+    moved(tmp_path, "eth0", 0, 0)
+    check.read(Context(root=tmp_path, now=0))
+    printed["sync"] = 4 * 10**6  # of the 20 MB that left: the rest is a system service, or UDP
+    moved(tmp_path, "eth0", 0, 20 * 10**6)
+    main, program = check.read(Context(root=tmp_path, now=60))
+    assert main.facts == {"most": ""}
+    assert program.subject == "programs in your own folders"  # its process is gone by now
 
 
 def test_the_months_total_adds_up_survives_a_restart_and_starts_again_next_month(
@@ -515,7 +650,7 @@ def test_a_model_box_download_counts_once_finished_and_offline_keeps_the_days_li
     moved(tmp_path, "eth0", 3 * gb, 1 * gb)
     moved(tmp_path, "myst0", gb, 0)  # a visitor's 1 GB: on the line twice
     assert only(check, Context(root=tmp_path, now=300)) == {
-        "down_mbps": pytest.approx(53.33, abs=0.01), "up_mbps": 0,
+        "down_mbps": pytest.approx(53.33, abs=0.01), "up_mbps": 0, "up_busy_mbps": 1.5,
         "visitors_mbps": pytest.approx(26.67, abs=0.01),
         "month_down_gb": 2, "month_up_gb": 0, "month_visitors_gb": 1, "month_boxes_gb": 0,
         "day_down_gb": 2, "day_up_gb": 0, "day_visitors_gb": 1, "day_boxes_gb": 0, "day_line_gb": 4,

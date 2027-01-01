@@ -36,7 +36,7 @@ def test_every_core_check_describes_each_number_it_holds_a_line_for():
             named = {rule.metric} | ({rule.also[0]} if rule.also else set())
             assert named <= set(check.metrics)
             # The sentence can be written from the check's own numbers.
-            assert rule.text.format(subject="x", **dict.fromkeys(check.metrics, 1.0))
+            assert rule.text.format(subject="x", most="", **dict.fromkeys(check.metrics, 1.0))
 
 
 # -- disk ----------------------------------------------------------------------------------------
