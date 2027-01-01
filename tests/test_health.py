@@ -12,7 +12,7 @@ import pytest
 from test_ingest import post, running
 
 from senses import health, settings
-from senses.checks import CRITICAL, WARN, Check, Metric, Reading, Rule
+from senses.checks import CRITICAL, WARN, Check, Metric, Reading, Rule, _judgeable
 from senses.config import Config
 from senses.health import Runner, view
 from senses.history import DAY_S, History
@@ -857,3 +857,29 @@ def test_before_the_first_run_the_panel_hears_that_nothing_runs(tmp_path):
 def test_a_day_of_minutes_is_thinned_and_keeps_its_gap():
     day = [(60.0 * m, 10.0 if m < 10 else 20.0) for m in (*range(20), *range(50, 60))]
     assert health._thin(day) == [(0, 10.0), (600, 20.0), (3000, 20.0)]
+
+
+def test_a_second_line_named_by_a_figure_is_this_computers_own(tmp_path):
+    class Sends(Check):
+        id, title, about, interval_s = "sends", "Sends", "x", 10
+        metrics = {"x": Metric("X"), "rate": Metric("Rate"), "busy": Metric("Busy")}
+        rules = (Rule("x", "Much", "{rate:.0f}", warn=2, also=("rate", "busy")),)
+        now = {"x": 9, "rate": 5, "busy": 6}
+
+        def read(self, ctx):
+            return [Reading(self.now)]
+
+    check = Sends()
+    box = Box(tmp_path, check)
+    box.tick()
+    assert box.open() == []
+    assert box.view()["checks"][0]["rules"][0]["also"] == ["rate", 6]  # the panel gets a number
+    check.now = {"x": 9, "rate": 6, "busy": 6}
+    box.tick()
+    assert box.open() == ["sends"]
+
+    class Misnamed(Sends):
+        rules = (Rule("x", "Much", "{rate:.0f}", warn=2, also=("rate", "bussy")),)
+
+    with pytest.raises(ValueError, match="bussy"):
+        _judgeable(Misnamed())

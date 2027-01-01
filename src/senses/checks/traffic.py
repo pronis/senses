@@ -28,6 +28,13 @@ LEAST_USUAL = 0.1
 #: Sending far more than usual is told after this long at its line (about 170 MB), and sooner the
 #: faster it goes: a copy of everything leaves at full speed. The sender is sought as far back.
 LASTS_MIN = 15
+#: Sending under this many Mbit/s is never told: twice very little is still very little.
+LEAST_BUSY = 1.5
+#: Nor below what this computer passes only one minute in a hundred, so that one that often
+#: sends a lot is not told about it every day. Off the minutes kept (two weeks), once a day's
+#: worth is in, and worked out again every hour. shortcut: a copy that goes on for over three
+#: hours raises it, as what is usual does; upgrade if the history marks the minutes of an alert.
+BUSY_SHARE, BUSY_HOURS, BUSY_LEAST_MINUTES, BUSY_EVERY_S = 0.99, 14 * 24, 24 * 60, 3600
 #: The programs that send the most, shown from this rate up.
 SHOWN, WORTH_SHOWING_MBPS = 3, 0.1
 #: This month's totals in GB, kept across restarts: what the kernel counts starts again at zero.
@@ -90,6 +97,7 @@ class Traffic(Check):
         "visitors_mbps": Metric("Passed on by Mysterium", "Mbit/s"),
         "down_x": Metric("Receiving", TIMES, keep=False),
         "up_x": Metric("Sending", TIMES, keep=False),
+        "up_busy_mbps": Metric("Sending, passed one minute in 100", "Mbit/s", keep=False),
         "down_usual_mbps": Metric("Receiving, usual at this hour", "Mbit/s", keep=False),
         "up_usual_mbps": Metric("Sending, usual at this hour", "Mbit/s", keep=False),
         "month_down_gb": Metric("Received this month", "GB", keep=False),
@@ -112,7 +120,7 @@ class Traffic(Check):
         Rule(
             "up_x", "This computer is sending far more than usual",
             "It sends {up_mbps:.1f} Mbit/s, {up_x:.0f} times what is usual at this time{most}",
-            warn=2, margin=0.5, hold_s=LASTS_MIN * 60, also=("up_mbps", 1.5), alert="up",
+            warn=2, margin=0.5, hold_s=LASTS_MIN * 60, also=("up_mbps", "up_busy_mbps"), alert="up",
             usual="up_usual_mbps", usual_of="up_mbps", sooner=True,
         ),
         Rule(
@@ -134,6 +142,7 @@ class Traffic(Check):
         self._totals: dict[str, Any] | None = None
         self._senders = Senders()
         self._sent: deque[tuple[int, Counter[str]]] = deque(maxlen=LASTS_MIN)
+        self._busy: tuple[float, float] | None = None  # when it was worked out, and what it is
         self._boxes_at: float | None = None
         self._changed = False  # the boxes' list changed, to be saved with the totals
 
@@ -174,7 +183,7 @@ class Traffic(Check):
         own = [max(0, bytes_ - passed) for bytes_ in moved]
         down, up = (bytes_ * 8e-6 / seconds for bytes_ in own)
         values = {
-            "down_mbps": down, "up_mbps": up,
+            "down_mbps": down, "up_mbps": up, "up_busy_mbps": self._busy_up(ctx),
             **self._add((*own, passed, self._downloaded(ctx.now))),
         }  # fmt: skip
         values["day_line_gb"] = _line(values)
@@ -197,6 +206,15 @@ class Traffic(Check):
                 if rate >= WORTH_SHOWING_MBPS
             ),
         ]  # fmt: skip
+
+    def _busy_up(self, ctx: Context) -> float:
+        """What this computer sends only when it is busy, in Mbit/s."""
+        if self._busy is None or ctx.now - self._busy[0] >= BUSY_EVERY_S:
+            minutes = sorted(v for _, v in ctx.past("up_mbps", "", BUSY_HOURS, BUSY_HOURS * 60))
+            enough = len(minutes) >= BUSY_LEAST_MINUTES
+            rare = minutes[int(BUSY_SHARE * len(minutes))] if enough else 0.0
+            self._busy = (ctx.now, max(LEAST_BUSY, rare))
+        return self._busy[1]
 
     def _most(self) -> str:
         """Who sent at least half of it, in the words that end the alert, or nothing."""

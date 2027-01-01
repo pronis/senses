@@ -390,7 +390,7 @@ def test_what_a_node_passes_on_for_others_is_not_this_computers_use(tmp_path):
     moved(tmp_path, "myst1", 0, 15 * mb)  # came since
     values = only(check, Context(root=tmp_path, now=160))
     assert values == {
-        "down_mbps": pytest.approx(4), "up_mbps": pytest.approx(2),
+        "down_mbps": pytest.approx(4), "up_mbps": pytest.approx(2), "up_busy_mbps": 1.5,
         "visitors_mbps": pytest.approx(10),
         "month_down_gb": 0.03, "month_up_gb": 0.015, "month_visitors_gb": 0.075,
         "day_down_gb": 0.03, "day_up_gb": 0.015, "day_visitors_gb": 0.075,
@@ -426,23 +426,71 @@ def test_far_more_than_usual_has_to_last_and_to_be_much(tmp_path):
 def test_the_faster_it_sends_the_sooner_it_is_told(mbps, minutes):
     (rule,) = (rule for rule in Traffic.rules if rule.metric == "up_x")
     latch, step = Latch(), 7.5
-    latch.update(rule, {1: 2, 2: None}, {"up_x": 1, "up_mbps": 0.2}, 0)
+    quiet = {"up_x": 1, "up_mbps": 0.2, "up_busy_mbps": 1.5}
+    latch.update(rule, {1: 2, 2: None}, quiet, 0)
     now = 0.0
     while not latch.level:
         now += step
-        latch.update(rule, {1: 2, 2: None}, {"up_x": 50, "up_mbps": mbps}, now)
+        latch.update(rule, {1: 2, 2: None}, {**quiet, "up_x": 500, "up_mbps": mbps}, now)
     assert now == pytest.approx(minutes * 60, abs=30)
-    latch.update(rule, {1: 2, 2: None}, {"up_x": 1, "up_mbps": 0.2}, now + step)
+    latch.update(rule, {1: 2, 2: None}, quiet, now + step)
     assert not latch.level  # and over as soon as it stops
 
 
 def test_time_without_a_figure_does_not_count_as_sending():
     (rule,) = (rule for rule in Traffic.rules if rule.metric == "up_x")
     latch, lines = Latch(), {1: 2, 2: None}
-    latch.update(rule, lines, {"up_x": 1, "up_mbps": 0.2}, 0)
+    latch.update(rule, lines, {"up_x": 1, "up_mbps": 0.2, "up_busy_mbps": 1.5}, 0)
     latch.update(rule, lines, {}, 60)
-    latch.update(rule, lines, {"up_x": 50, "up_mbps": 6}, 3600)
+    latch.update(rule, lines, {"up_x": 50, "up_mbps": 6, "up_busy_mbps": 1.5}, 3600)
     assert not latch.level
+
+
+@pytest.mark.parametrize(
+    ("values", "seconds"),
+    [
+        # Busy is 10 here: three times that is told in 5 minutes, and 9 never is.
+        ({"up_x": 50, "up_mbps": 10, "up_busy_mbps": 10}, 900),
+        ({"up_x": 50, "up_mbps": 30, "up_busy_mbps": 10}, 300),
+        ({"up_x": 50, "up_mbps": 9, "up_busy_mbps": 10}, None),
+        # Usual is 20 here, so 40 is the line: far past busy makes it no sooner.
+        ({"up_x": 2, "up_mbps": 40, "up_busy_mbps": 10}, 900),
+        ({"up_x": 4, "up_mbps": 80, "up_busy_mbps": 10}, 480),
+    ],
+)
+def test_how_soon_it_is_told_is_against_this_computers_own_line(values, seconds):
+    check = Traffic()
+    if seconds is None:
+        assert raised(check, values, 7200) == {}
+        return
+    assert raised(check, values, seconds) == {"up_x": 1}
+    assert raised(check, values, seconds - 60) == {}
+
+
+@pytest.mark.parametrize(
+    ("minutes", "busy"),
+    [
+        ([0.1] * 2000, 1.5),  # twice very little is very little
+        ([0.1] * 1900 + [12.0] * 100, 12.0),  # often busy
+        ([0.1] * 1995 + [60.0] * 5, 1.5),  # one upload of five minutes is not often
+        ([12.0] * 1439, 1.5),  # not a day's worth yet
+        ([], 1.5),
+    ],
+)
+def test_busy_is_what_this_computer_passes_one_minute_in_a_hundred(tmp_path, minutes, busy):
+    connected(tmp_path)
+    check, asked = Traffic(), []
+
+    def past(*what):
+        asked.append(what)
+        return list(enumerate(minutes))
+
+    for now in (0, 60, 120, 3600, 3720):
+        moved(tmp_path, "eth0", now, now)
+        values = only(check, Context(root=tmp_path, now=now, past=past))
+    assert values["up_busy_mbps"] == busy
+    # A minute each, and once an hour: it is two weeks of rows.
+    assert asked == [("up_mbps", "", 336, 20160)] * 2
 
 
 USER_UNITS = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/"
@@ -602,7 +650,7 @@ def test_a_model_box_download_counts_once_finished_and_offline_keeps_the_days_li
     moved(tmp_path, "eth0", 3 * gb, 1 * gb)
     moved(tmp_path, "myst0", gb, 0)  # a visitor's 1 GB: on the line twice
     assert only(check, Context(root=tmp_path, now=300)) == {
-        "down_mbps": pytest.approx(53.33, abs=0.01), "up_mbps": 0,
+        "down_mbps": pytest.approx(53.33, abs=0.01), "up_mbps": 0, "up_busy_mbps": 1.5,
         "visitors_mbps": pytest.approx(26.67, abs=0.01),
         "month_down_gb": 2, "month_up_gb": 0, "month_visitors_gb": 1, "month_boxes_gb": 0,
         "day_down_gb": 2, "day_up_gb": 0, "day_visitors_gb": 1, "day_boxes_gb": 0, "day_line_gb": 4,

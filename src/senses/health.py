@@ -70,6 +70,7 @@ class Latch:
         twice it starts a wait again, and missing for `GONE_S` it ends the alert."""
         value = values.get(rule.metric)
         other = values.get(rule.also[0]) if rule.also else None
+        second = _second(rule, values)
         if value is None:
             self.read_at = None  # nobody knows how much went by meanwhile
             self.gone_since = self.gone_since if self.missed else now
@@ -92,17 +93,20 @@ class Latch:
             # to alert sooner is what they asked for, and counts without it.
             own = shipped[level]
             also = None if own is not None and sign * line < sign * own else rule.also
-            reached = sign * value >= sign * line and not (also and other is None)
+            reached = sign * value >= sign * line and not (also and None in (other, second))
             gone = sign * value < sign * line - rule.margin
-            if also and other is not None:
-                second = also[1]
+            if also and other is not None and second is not None:
                 reached = reached and sign * other >= sign * second
                 gone = gone or sign * other < sign * second - ALSO_SLACK * abs(second)
             if reached:
                 self.since.setdefault(level, now)
-                if rule.sooner and rule.also and other is not None:
-                    # Time at three times the line counts three times.
-                    self.since[level] -= passed * max(0.0, other / rule.also[1] - 1)
+                if rule.sooner:
+                    # Time at three times the line counts three times; of two lines, the one
+                    # passed the least says how far past.
+                    past = value / line if line else 1.0
+                    if also and other is not None and second:
+                        past = min(past, other / second)
+                    self.since[level] -= passed * max(0.0, past - 1)
             elif gone:
                 self._drop(level)
             if level in self.since and now - self.since[level] >= rule.hold_s:
@@ -530,7 +534,8 @@ class Runner:
                     "hold_s": rule.hold_s, "person_sets": rule.person_sets, "usual": rule.usual,
                     "usual_of": rule.usual_of,
                     "usual_set": settings.usual(entry, rule.usual_of) if rule.usual_of else None,
-                    "also": list(rule.also) if rule.also else None,
+                    "also": [rule.also[0], _second_shown(rule, watch)] if rule.also else None,
+                    "sooner": rule.sooner,
                     "warn": lines[WARN], "critical": lines[CRITICAL],
                     "default": {"warn": rule.warn, "critical": rule.critical},
                 }
@@ -538,6 +543,18 @@ class Runner:
                 for lines in [self._lines(entry, rule)]
             ],
         }  # fmt: skip
+
+
+def _second(rule: Rule, values: Mapping[str, float]) -> float | None:
+    """The line of `also`: the number itself, or what the figure it names is now."""
+    line = rule.also[1] if rule.also else None
+    return values.get(line) if isinstance(line, str) else line
+
+
+def _second_shown(rule: Rule, watch: Watch) -> float | None:
+    """That line for the panel, which draws one row for all the subjects."""
+    lines = (_second(rule, reading.values) for reading in watch.readings or [Reading({})])
+    return next((round(line, 2) for line in lines if line is not None), None)
 
 
 def _sound(check: Check, answer: Iterable[Reading]) -> list[Reading]:
