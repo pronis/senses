@@ -175,6 +175,25 @@ def test_an_alert_back_after_an_hour_of_quiet_is_a_new_one_and_says_so(box, spac
         box.tick(3600)
 
 
+def test_a_check_can_say_that_what_is_back_after_days_is_still_the_same(box, space):
+    """A development server started many times a week is told once, a restart in between too."""
+    space.rules = (replace(space.rules[0], remind_s=7 * 86400),)
+    space.again_s = 7 * 86400
+    for day in range(1, 7):
+        space.now = {"/": {"free": 8}}
+        box.tick()
+        space.now = {"/": {"free": 50}}
+        box.tick(86400)
+        if day == 3:
+            box.history.close()
+            box.boot()
+        assert len(box.sent) == 1, day
+    box.tick(7 * 86400)
+    space.now = {"/": {"free": 8}}
+    box.tick()
+    assert len(box.sent) == 2
+
+
 def test_a_notice_that_could_not_go_out_is_tried_again(box, space):
     space.now, box.works = {"/": {"free": 8}}, False
     box.tick()

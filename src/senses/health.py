@@ -28,9 +28,6 @@ SAVE_S = 15.0
 RETRY_S = 60.0
 #: More new alerts of one kind than this are one notice: forty would each wait for the last.
 AT_ONCE = 3
-#: An alert back sooner than this is the same trouble, and keeps its reminder's wait; after
-#: that long a quiet it is a new one.
-AGAIN_S = 3600.0
 #: The runner writes every 15 s; a copy older than this means it is not running.
 STALE_S = 60.0
 #: How many days of bars a total that starts again each day gets in the panel.
@@ -391,7 +388,7 @@ class Runner:
             alert = self._alerts.get(key)
             if alert is None:
                 last = self._notices.get(key, (None, 0, None))
-                if last[2] is not None and at - last[2] >= AGAIN_S:
+                if last[2] is not None and at - last[2] >= watch.check.again_s:
                     last = (None, 0, None)
                 alert = self._alerts[key] = {
                     "id": None, "key": key, "check": watch.check.id, "subject": subject,

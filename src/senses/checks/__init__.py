@@ -124,6 +124,9 @@ class Check:
     #: Its lines may have nothing to judge yet (still learning, a card asleep), and that is
     #: fine. For any other check it means this computer cannot give the figure.
     learns: bool = False
+    #: An alert back sooner than this is the same trouble, and keeps its reminder's wait; after
+    #: that long a quiet it is a new one.
+    again_s: float = 3600.0
     #: Each thing it lists has a switch of its own, whose position is the reading's `on`.
     picks: bool = False
     metrics: Mapping[str, Metric] = {}
@@ -184,7 +187,7 @@ def _judgeable(check: Check) -> None:
     words = [check.id, check.title, check.about, check.blames]
     for name, metric in check.metrics.items():
         words += [name, metric.label, metric.unit]
-    numbers = [check.interval_s, check.timeout_s]
+    numbers = [check.interval_s, check.timeout_s, check.again_s]
     flags = [check.on_by_default, check.learns, check.picks]
     flags += [flag for metric in check.metrics.values() for flag in (metric.keep, metric.daily)]
     flags += [flag for rule in check.rules for flag in (rule.below, rule.person_sets)]
